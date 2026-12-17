@@ -1,0 +1,9 @@
+node_modules
+dist
+coverage
+*.local
+*.log
+.env*
+*.xml
+*.xml.gz
+public/data/*.tmp
