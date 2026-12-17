@@ -1,0 +1,43 @@
+name: Refresh ID mapping
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      revision: ${{ steps.update.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node scripts/mapping.mjs
+      - id: update
+        run: |
+          if git diff --quiet -- public/data/mapping.json; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add public/data/mapping.json
+          git commit -m 'Refresh MAL and Bangumi ID mapping'
+          git push origin HEAD:main
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+  # GITHUB_TOKEN pushes do not themselves trigger a push workflow.
+  verify:
+    needs: refresh
+    if: needs.refresh.outputs.revision != ''
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/ci.yml
+    with:
+      revision: ${{ needs.refresh.outputs.revision }}
