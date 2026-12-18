@@ -81,3 +81,7 @@ it('uses the official payloads, accepts 202/204 and never replays uncertain writ
   ])
   expect(JSON.stringify(api)).not.toContain('test-only')
 })
+it('allows a zero-result title search to fall through to another language', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ data: null, total: 0 })))
+  expect(await client().search('No results', signal)).toEqual([])
+})

@@ -2,7 +2,8 @@ import { ApiError, message, type Bangumi } from '../api/bangumi'
 import type { Anime, Subject, Match } from '../types'
 
 export type Pair = [number, number, string?, number?]
-export function indexPairs(rows: Pair[]) {
+type TitleRow = [number, string, number]
+export function indexPairs(rows: Pair[], loadTitles?: (signal: AbortSignal) => Promise<TitleRow[]>) {
   const byMal = new Map<number, Pair[]>()
   const owners = new Map<number, Set<number>>()
   for (const row of rows) {
@@ -14,39 +15,66 @@ export function indexPairs(rows: Pair[]) {
     if (!owners.has(bgm)) owners.set(bgm, new Set())
     owners.get(bgm)!.add(mal)
   }
-  return { byMal, owners }
+  // One shared, lazy same-origin request, even with concurrent title searches.
+  let hints: Promise<Map<number, TitleRow>> | undefined
+  async function lookup(id: number, signal: AbortSignal) {
+    if (!loadTitles) return
+    hints ??= loadTitles(signal)
+      .then((rows) => new Map(rows.map((row) => [row[0], row])))
+      .catch(() => {
+        // Retry on a new match session after cancellation.
+        if (signal.aborted) hints = undefined
+        // A missing optional dictionary must not break normal searches.
+        return new Map<number, TitleRow>()
+      })
+    const titles = await hints
+    signal.throwIfAborted()
+    return titles.get(id)
+  }
+  return { byMal, owners, lookup }
 }
 export type Index = ReturnType<typeof indexPairs>
-export async function loadIndex(signal: AbortSignal) {
-  const response = await fetch(import.meta.env.BASE_URL + 'data/mapping.json', {
+async function data(path: string, signal: AbortSignal) {
+  const response = await fetch(import.meta.env.BASE_URL + 'data/' + path, {
     signal,
     mode: 'same-origin',
     credentials: 'omit',
   })
   if (!response.ok) throw Error('mapping')
-  return indexPairs(await response.json())
+  return response.json()
+}
+export async function loadIndex(signal: AbortSignal) {
+  return indexPairs(await data('mapping.json', signal), async (s) => (await data('titles.json', s)).rows)
 }
 
 function normalize(name: string) {
-  return name
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/[\s\p{P}]/gu, '')
+  return (
+    name
+      .normalize('NFKC')
+      .toLowerCase()
+      // Punctuation can distinguish sequels (e.g. K-On! and K-On!!).
+      .replace(/\s/gu, '')
+  )
 }
-function inconsistent(a: Anime, s: Subject, year?: number) {
-  const format = (f: string) =>
-    f
-      .toUpperCase()
-      .replace(/^ONA$/, 'WEB')
-      .replace(/^OAD$/, 'OVA')
-      .replace(/^剧场版$/, 'MOVIE')
-      .replace(/^TV SPECIAL$/, 'SPECIAL')
-  const size = s.total_episodes || s.eps
+function format(value: string) {
+  return value
+    .trim()
+    .toUpperCase()
+    .replace(/^ONA$/, 'WEB')
+    .replace(/^OAD$/, 'OVA')
+    .replace(/^剧场版$/, 'MOVIE')
+    .replace(/^(TV SPECIAL|SP)$/, 'SPECIAL')
+}
+function differentWork(a: Anime, s: Subject, year?: number) {
   return !!(
-    (a.total && size && a.total !== size) ||
     (year && s.date && Number(s.date.slice(0, 4)) !== year) ||
     (a.format && s.platform && format(a.format) !== format(s.platform))
   )
+}
+// eps is the work's declared count. total_episodes counts database chapters, including extras.
+function inconsistent(a: Anime, s: Subject, year?: number) {
+  const count = s.eps || s.total_episodes
+  return differentWork(a, s, year) || !!(a.total && count && a.total !== count)
 }
 
 export async function manual(
@@ -87,31 +115,50 @@ export async function matchOne(
     }
     let subject: Subject | undefined
     let kind: Match['kind'] = 'Ambiguous'
-    const year = pairs[0]?.[3]
+    let year = pairs[0]?.[3]
     if (candidates.length) {
       if (pairs.length === 1 && index.owners.get(candidates[0].id)?.size === 1) {
         subject = candidates[0]
-        kind = inconsistent(anime, subject, year) ? 'Probable' : 'Exact'
+        // A count mismatch alone concerns progress, not the identity of a unique public ID pair.
+        kind = differentWork(anime, subject, year) ? 'Probable' : 'Exact'
       }
     } else {
-      const titles = [
-        ...new Set([...pairs.map((p) => p[2]), anime.title].filter((t): t is string => !!t)),
-      ]
+      const hint = await index.lookup(anime.id, signal)
+      year ||= hint?.[2]
+      const titles = [...pairs.map((p) => p[2]), anime.title, hint?.[1]]
+      const queried = new Set<string>()
+      const names = new Set(
+        titles
+          .filter((t): t is string => !!t)
+          .map(normalize)
+          .filter(Boolean),
+      )
       for (const title of titles) {
+        if (!title || queried.has(normalize(title))) continue
+        queried.add(normalize(title))
         for (const s of await api.search(title, signal))
           if (!candidates.some((c) => c.id === s.id)) candidates.push(s)
+        const plausible = candidates.filter(
+          (s) =>
+            [s.name, s.name_cn].some((n) => n && names.has(normalize(n))) &&
+            !inconsistent(anime, s, year),
+        )
+        // Never use a title to bypass a split or another MAL ID's mapping.
+        if (pairs.length > 1 || plausible.length !== 1 || index.owners.has(plausible[0].id)) {
+          kind = 'Ambiguous'
+          subject = undefined
+          continue
+        }
+        subject = plausible[0]
+        const count = subject.eps || subject.total_episodes
+        const corroborated =
+          anime.format &&
+          subject.platform &&
+          ((anime.total && anime.total === count) || (year && subject.date))
+        kind = corroborated ? 'Exact' : 'Probable'
+        if (kind === 'Exact') break
       }
       if (!candidates.length) return { ...base, kind: 'Unmatched' }
-      const names = titles.map(normalize)
-      const plausible = candidates.filter(
-        (s) =>
-          [s.name, s.name_cn].some((n) => n && names.includes(normalize(n))) &&
-          !inconsistent(anime, s, year),
-      )
-      if (plausible.length === 1 && pairs.length <= 1) {
-        subject = plausible[0]
-        kind = 'Probable'
-      }
     }
     const episodes = subject && anime.watched ? await api.episodes(subject.id, signal) : undefined
     return {

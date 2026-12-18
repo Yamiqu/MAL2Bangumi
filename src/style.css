@@ -440,6 +440,23 @@ progress {
 .tools {
   padding: 12px 18px;
 }
+@media (min-height: 600px) {
+  .sync-bar {
+    position: sticky;
+    bottom: max(8px, env(safe-area-inset-bottom));
+    z-index: 1;
+  }
+  .table-card :focus {
+    scroll-margin-bottom: 100px;
+  }
+}
+.batch {
+  background: var(--sky);
+  border-bottom: 1px solid var(--line);
+}
+.batch select {
+  font-size: 13px;
+}
 .gridrow {
   display: grid;
   grid-template-columns: 20px 1fr 1fr 110px 115px 36px;

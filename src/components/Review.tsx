@@ -16,6 +16,7 @@ import { Dialog } from './ui/dialog'
 import { Link } from './Shell'
 import { message, type Bangumi } from '../api/bangumi'
 import { manual, matchOne, type Index } from '../core/matcher'
+import { approveBatch, bulkCandidates, needsEpisodes } from '../core/diff'
 import { download } from '../utils/download'
 import { remember } from '../utils/storage'
 
@@ -108,7 +109,7 @@ function MapDialog({
               <Link href={'https://bgm.tv/subject/' + s.id}>{title(s)}</Link>
               <div className="muted text-xs">
                 {s.name_cn && s.name} #{s.id} · {s.date || '—'} · {s.platform} ·{' '}
-                {s.total_episodes || s.eps || '?'} {t('集', 'eps')}
+                {s.eps || s.total_episodes || '?'} {t('集', 'eps')}
               </div>
             </div>
             <Button
@@ -173,14 +174,20 @@ function Details({
   const normal = episodes
     .filter((e) => e.episode.type === 0)
     .sort((a, b) => a.episode.sort - b.episode.sort)
-  const chosen = decision.episodes ?? episodeIds
+  const chosen = new Set(decision.episodes ?? episodeIds)
+  const [episodesOpen, setEpisodesOpen] = useState(() => needsEpisodes(issues))
   const fields = [
     [label('status'), label(a.type), before && label(before.type), patch.type && label(patch.type)],
     [label('rating'), a.rate, before?.rate, patch.rate],
     [label('tags'), a.tags.join(', '), before?.tags.join(', '), patch.tags?.join(', ')],
     [label('comments'), a.comment, before?.comment, patch.comment],
   ]
-  const canAccept = subject && conflicts.length > 0 && !issues.includes('collision') && !decision.skip
+  const canAccept =
+    subject &&
+    conflicts.length > 0 &&
+    (plan.ready || decision.keep || plan.category === 'Conflict') &&
+    !issues.includes('collision') &&
+    !decision.skip
   return (
     <div className="details">
       <div className="row flex-wrap justify-between">
@@ -193,7 +200,7 @@ function Details({
             <Link href={'https://bgm.tv/subject/' + subject.id}>
               {subject.name} #{subject.id}
             </Link>{' '}
-            · {subject.date} · {subject.platform} · {subject.total_episodes || subject.eps || '?'}{' '}
+            · {subject.date} · {subject.platform} · {subject.eps || subject.total_episodes || '?'}{' '}
             {t('集', 'eps')}
           </span>
         )}
@@ -228,13 +235,12 @@ function Details({
       </div>
       {subject &&
         a.watched > 0 &&
+        normal.length > 0 &&
         options.progress &&
         !decision.skip &&
         !issues.includes('collision') &&
         !(before && options.strategy === 'skip') && (
-          <details
-            open={issues.some((i) => ['numbering', 'sizeMismatch', 'droppedEpisode'].includes(i))}
-          >
+          <details open={episodesOpen} onToggle={(e) => setEpisodesOpen(e.currentTarget.open)}>
             <summary>
               {t('核对正片章节', 'Review regular episodes')} ({normal.length}) <ChevronDown size={14} />
             </summary>
@@ -250,14 +256,13 @@ function Details({
                   <input
                     type="checkbox"
                     disabled={type === 2 || issues.includes('progressMismatch')}
-                    checked={type === 2 || chosen.includes(e.id)}
+                    checked={type === 2 || chosen.has(e.id)}
                     onChange={(ev) =>
                       decide({
                         ...decision,
                         episodes: ev.target.checked
                           ? [...chosen, e.id]
-                          : chosen.filter((n) => n !== e.id),
-                        accept: false,
+                          : [...chosen].filter((n) => n !== e.id),
                       })
                     }
                   />
@@ -266,13 +271,26 @@ function Details({
                 </label>
               ))}
             </div>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => decide({ ...decision, episodes: [], accept: false })}
-            >
-              {t('跳过进度', 'Omit episodes')}
-            </Button>
+            <div className="row flex-wrap">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={issues.includes('progressMismatch')}
+                onClick={() =>
+                  decide({
+                    ...decision,
+                    episodes: normal
+                      .filter((e) => e.type !== 2 && e.type !== 3)
+                      .map((e) => e.episode.id),
+                  })
+                }
+              >
+                {t('全选未看正片（不含已抛弃）', 'Select all except watched or dropped')}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => decide({ ...decision, episodes: [] })}>
+                {t('跳过进度', 'Omit episodes')}
+              </Button>
+            </div>
           </details>
         )}
       <div className="row flex-wrap mt-3">
@@ -312,7 +330,7 @@ interface Props {
   change: (opts: Options) => void
   existing: Collection[]
   choices: Record<number, Decision>
-  decide: (id: number, d: Decision) => void
+  setChoices: (d: Record<number, Decision>) => void
   replace: (m: Match, saved: boolean) => void
   exclude: Set<number>
   setExclude: (next: Set<number>) => void
@@ -327,7 +345,7 @@ export function Review({
   change,
   existing,
   choices,
-  decide,
+  setChoices,
   replace,
   exclude,
   setExclude,
@@ -341,7 +359,14 @@ export function Review({
   const [sort, setSort] = useState('')
   const [page, setPage] = useState(0)
   const [editing, setEditing] = useState<Match>()
-  const [expand, setExpand] = useState<number>()
+  const [expand, setExpand] = useState<{ id: number; position: number }>()
+  const [keep, setKeep] = useState(true)
+  const [batch, setBatch] = useState<{ before: typeof choices; after: typeof choices; count: number }>()
+  function resetPage() {
+    setExpand(undefined)
+    setKeep(true)
+    setPage(0)
+  }
   const filtered = useMemo(() => {
     const key = query.trim().toLowerCase()
     const result = rows.filter(
@@ -364,8 +389,39 @@ export function Review({
       )
     return result
   }, [rows, category, kind, query, sort])
-  const pages = Math.max(1, Math.ceil(filtered.length / pageSize)),
+  // Keep the active editor mounted at its position even when its plan changes category.
+  // Bulk actions always use the actual filter results, excluding any pinned exception.
+  const displayed = useMemo(() => {
+    if (!expand) return filtered
+    const active = rows.find((r) => r.match.anime.id === expand.id)
+    if (!active) return filtered
+    const next = filtered.filter((r) => r !== active)
+    next.splice(expand.position, 0, active)
+    return next
+  }, [expand, filtered, rows])
+  const pages = Math.max(1, Math.ceil(displayed.length / pageSize)),
     current = Math.min(page, pages - 1)
+  const candidates = bulkCandidates(filtered, exclude)
+  const probable = candidates.filter(
+    (p) => p.conflicts.includes('verifyMatch') && !choices[p.match.anime.id]?.accept,
+  ).length
+  const omit = candidates.filter((p) => needsEpisodes(p.issues)).length
+  const fields = candidates.some((p) => p.conflicts.some((c) => c !== 'verifyMatch'))
+  function approve() {
+    const after = approveBatch(candidates, choices, keep)
+    setBatch({ before: choices, after, count: candidates.length })
+    setChoices(after)
+    setKeep(true)
+  }
+  function planLabel(p: Plan) {
+    if (p.category !== 'Conflict') return label(p.category) + (p.issues.length ? ' !' : '')
+    if (p.issues.includes('collision')) return t('重复目标', 'Duplicate')
+    if (!p.match.subject) return t('选择条目', 'Pick match')
+    if (needsEpisodes(p.issues)) return t('核对进度', 'Check episodes')
+    if (p.conflicts.includes('verifyMatch')) return t('核对匹配', 'Check match')
+    if (p.conflicts.length === 1 && p.conflicts[0] === 'rating') return t('评分冲突', 'Rating conflict')
+    return t('字段冲突', 'Field conflict')
+  }
   const ready = filtered.filter((p) => p.ready)
   const all = !!ready.length && ready.every((p) => !exclude.has(p.match.anime.id))
   function select(ids: number[], checked: boolean) {
@@ -412,15 +468,18 @@ export function Review({
         <p className="muted text-xs mt-3">
           {options.strategy === 'overwrite'
             ? t(
-                '可回退状态、替换标签及短评，覆盖前需逐条确认。',
-                'Can replace tags, comments and earlier status. Review conflicts individually.',
+                '回退状态、替换已有标签及短评需逐条确认。',
+                'Status regressions and replacing existing tags or comments require individual approval.',
               )
             : t(
                 '保留已有短评、额外进度、已完成状态和隐私设置。',
                 'Keeps existing comments, additional progress, completed status and privacy.',
               )}{' '}
           {!options.status ? t('未选择状态时不新增收藏。', 'New entries require Status.') : ''}{' '}
-          {t('点击条目查看细节和处理冲突。', 'Open a row for details and conflicts.')}
+          {t(
+            '匹配可靠且无冲突的改动已自动勾选。点击条目查看详情。',
+            'Reliable matches with no conflicts are preselected. Open a row for details.',
+          )}
         </p>
       </div>
       <p className="muted text-xs mt-2">
@@ -437,7 +496,7 @@ export function Review({
             variant={category === c ? 'default' : 'ghost'}
             onClick={() => {
               setCategory(c)
-              setPage(0)
+              resetPage()
             }}
           >
             {c ? label(c) : t('全部', 'All')}{' '}
@@ -457,7 +516,7 @@ export function Review({
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value)
-                setPage(0)
+                resetPage()
               }}
             />
           </label>
@@ -466,7 +525,7 @@ export function Review({
             value={kind}
             onChange={(e) => {
               setKind(e.target.value)
-              setPage(0)
+              resetPage()
             }}
           >
             <option value="">{t('全部匹配类型', 'All matches')}</option>
@@ -481,7 +540,7 @@ export function Review({
             value={sort}
             onChange={(e) => {
               setSort(e.target.value)
-              setPage(0)
+              resetPage()
             }}
           >
             <option value="">{t('原始顺序', 'File order')}</option>
@@ -490,6 +549,54 @@ export function Review({
             <option value="category">{t('按改动', 'Change')}</option>
           </select>
         </div>
+        {candidates.length > 0 ? (
+          <div className="tools batch row flex-wrap">
+            <Button size="sm" onClick={approve}>
+              {t('一键确认已匹配', 'Approve matched')} ({candidates.length})
+            </Button>
+            {fields && (
+              <select
+                aria-label={t('评分和状态冲突', 'Rating and status conflicts')}
+                value={keep ? 'keep' : 'replace'}
+                onChange={(e) => setKeep(e.target.value === 'keep')}
+              >
+                <option value="keep">
+                  {t('冲突时保留 Bangumi 评分和状态', 'Keep conflicting Bangumi ratings and status')}
+                </option>
+                <option value="replace">
+                  {t('冲突时采用 MAL 评分和状态', 'Use MAL ratings and status for conflicts')}
+                </option>
+              </select>
+            )}
+            <p className="muted text-xs">
+              {t('作用于筛选结果的所有页，暂不写入。', 'Applies across filtered pages. No writes yet.')}
+              {probable > 0 &&
+                t(` 含 ${probable} 条可能匹配。`, ` Includes ${probable} probable matches.`)}
+              {omit > 0 &&
+                t(
+                  ` 跳过 ${omit} 条无法对齐的观看进度。`,
+                  ` Skips uncertain progress on ${omit} entries.`,
+                )}
+            </p>
+          </div>
+        ) : batch?.after === choices ? (
+          <div className="tools batch row flex-wrap" role="status">
+            {t(
+              `已一键确认 ${batch.count} 条，尚未写入。`,
+              `Approved ${batch.count} entries. No writes yet.`,
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setChoices(batch.before)
+                setBatch(undefined)
+              }}
+            >
+              {t('撤销批量确认', 'Undo batch approval')}
+            </Button>
+          </div>
+        ) : null}
         <div className="gridrow head">
           <input
             type="checkbox"
@@ -508,12 +615,12 @@ export function Review({
           <span>{t('匹配', 'Match')}</span>
           <span>{t('计划', 'Plan')}</span>
         </div>
-        {!filtered.length && (
+        {!displayed.length && (
           <p className="p-6 text-center muted">{t('没有符合条件的条目', 'No matching entries')}</p>
         )}
-        {filtered.slice(current * pageSize, (current + 1) * pageSize).map((p) => {
+        {displayed.slice(current * pageSize, (current + 1) * pageSize).map((p, i) => {
           const { anime: a, subject: s, kind: k } = p.match
-          const expanded = expand === a.id
+          const expanded = expand?.id === a.id
           return (
             <div className="review-item" key={a.id}>
               <div className="gridrow">
@@ -527,7 +634,9 @@ export function Review({
                 <button
                   className="contents group"
                   aria-expanded={expanded}
-                  onClick={() => setExpand(expanded ? undefined : a.id)}
+                  onClick={() =>
+                    setExpand(expanded ? undefined : { id: a.id, position: current * pageSize + i })
+                  }
                 >
                   <span className="cell">
                     <strong className="group-hover:underline">{a.title}</strong>
@@ -549,8 +658,7 @@ export function Review({
                   </span>
                   <span className="kind">{label(k)}</span>
                   <span className={'pill ' + p.category}>
-                    {label(p.category)}
-                    {p.issues.length ? ' !' : ''}
+                    {planLabel(p)}
                     <ChevronDown size={13} />
                   </span>
                 </button>
@@ -565,9 +673,10 @@ export function Review({
               </div>
               {expanded && (
                 <Details
+                  key={s?.id}
                   plan={p}
                   decision={choices[a.id] ?? {}}
-                  decide={(d) => decide(a.id, d)}
+                  decide={(d) => setChoices({ ...choices, [a.id]: d })}
                   options={options}
                 />
               )}
@@ -577,6 +686,7 @@ export function Review({
         <div className="row tools justify-between">
           <span>
             {filtered.length} {t('条记录', 'entries')}
+            {displayed.length > filtered.length && t(' · 另有 1 条编辑中', ' · 1 additional entry open')}
           </span>
           <span className="row">
             <Button
@@ -584,7 +694,10 @@ export function Review({
               variant="ghost"
               aria-label={t('上一页', 'Previous')}
               disabled={!current}
-              onClick={() => setPage(current - 1)}
+              onClick={() => {
+                setExpand(undefined)
+                setPage(current - 1)
+              }}
             >
               <ChevronLeft />
             </Button>
@@ -594,14 +707,17 @@ export function Review({
               variant="ghost"
               aria-label={t('下一页', 'Next')}
               disabled={current + 1 === pages}
-              onClick={() => setPage(current + 1)}
+              onClick={() => {
+                setExpand(undefined)
+                setPage(current + 1)
+              }}
             >
               <ChevronRight />
             </Button>
           </span>
         </div>
       </section>
-      <div className="card compact row justify-between mt-4">
+      <div className="card compact row justify-between mt-4 sync-bar">
         <span>
           {t('已选择', 'Selected')} <strong>{count}</strong> / {rows.length}
         </span>
@@ -618,7 +734,10 @@ export function Review({
           close={() => setEditing(undefined)}
           apply={(m, saved) => {
             replace(m, saved)
-            setExpand(m.anime.id)
+            setExpand({
+              id: m.anime.id,
+              position: displayed.findIndex((p) => p.match.anime.id === m.anime.id),
+            })
             setEditing(undefined)
           }}
         />

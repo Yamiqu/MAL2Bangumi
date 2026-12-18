@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest'
 import type { Anime, Collection, EpisodeState, Match, Subject } from '../types'
 import { ApiError, type Bangumi } from '../api/bangumi'
-import { diff, defaults, plans } from './diff'
+import { approveBatch, bulkCandidates, diff, defaults, plans } from './diff'
 import { matchOne, indexPairs } from './matcher'
 import { sync } from './sync'
 import { csv } from '../utils/download'
@@ -63,12 +63,15 @@ it('respects manual precedence, detects splits and flags year mismatches', async
   ).toBe('Probable')
   expect((await matchOne(api, anime, indexPairs([[1, 10]]), undefined, signal)).kind).toBe('Exact')
 })
-it('a unique matching title requires approval, same-name results require selection', async () => {
+it('auto-selects a unique corroborated title but requires review for weak or ambiguous results', async () => {
   const api = mock({ search: async () => [subject], episodes: async () => [ep(1), ep(2)] })
   const found = await matchOne(api, anime, indexPairs([]), undefined, signal)
-  expect(found.kind).toBe('Probable')
-  expect(diff(found, undefined, defaults).ready).toBe(false)
-  expect(diff(found, undefined, defaults, { accept: true }).ready).toBe(true)
+  expect(found.kind).toBe('Exact')
+  expect(diff(found, undefined, defaults).ready).toBe(true)
+  const weak = await matchOne(api, { ...anime, format: '' }, indexPairs([]), undefined, signal)
+  expect(weak.kind).toBe('Probable')
+  expect(diff(weak, undefined, defaults).ready).toBe(false)
+  expect(diff(weak, undefined, defaults, { accept: true }).ready).toBe(true)
   api.search = async () => [subject, { ...subject, id: 11 }]
   expect((await matchOne(api, anime, indexPairs([]), undefined, signal)).kind).toBe('Ambiguous')
 })
@@ -151,4 +154,124 @@ it('avoids unselected, stale, aborted or conflicting writes and escapes spreadsh
   expect((await run([1], AbortSignal.abort()))[0].status).toBe('skipped')
   expect(api.save).not.toHaveBeenCalled()
   expect(csv([{ ...(await run([]))[0], title: '=evil("foo")' }])).toContain(`"'=evil(""foo"")"`)
+})
+
+it('falls back to a local Japanese alias on an English miss, sharing the dictionary', async () => {
+  const load = vi.fn(async (): Promise<[number, string, number][]> => [[1, '例の作品', 2020]])
+  const index = indexPairs([], load)
+  const search = vi.fn(async (title: string) =>
+    title === '例の作品'
+      ? [{ ...subject, name: title }]
+      : [{ ...subject, id: 11, name: 'Something else' }],
+  )
+  const api = mock({ search, episodes: async () => [] })
+  const result = await matchOne(api, anime, index, undefined, signal)
+  expect(result.kind).toBe('Exact')
+  expect(result.subject?.id).toBe(10)
+  expect(search.mock.calls).toEqual([
+    ['Example', signal],
+    ['例の作品', signal],
+  ])
+  expect(result.candidates).toHaveLength(2)
+  await matchOne(api, anime, index, undefined, signal)
+  expect(load).toHaveBeenCalledOnce()
+})
+it('keeps direct pairs despite extra chapters, and does not use aliases to guess a known split', async () => {
+  const load = vi.fn(async (): Promise<[number, string, number][]> => [])
+  const api = mock({
+    subject: async () => ({ ...subject, total_episodes: 3 }),
+    episodes: async () => match.episodes!,
+    search: async () => [subject],
+  })
+  const result = await matchOne(api, anime, indexPairs([[1, 10]], load), undefined, signal)
+  expect(load).not.toHaveBeenCalled()
+  expect(result.kind).toBe('Exact')
+  expect(result.inconsistent).toBe(false)
+  expect(diff(result, undefined, defaults).episodeIds).toEqual([10, 20])
+  const shared = await matchOne(
+    api,
+    anime,
+    indexPairs([
+      [2, 10],
+      [3, 10],
+    ]),
+    undefined,
+    signal,
+  )
+  expect(shared.kind).toBe('Ambiguous')
+})
+it('accepts a complete consecutively numbered season and excludes absent or irregular progress', () => {
+  const m = { ...match, episodes: [ep(14), ep(13)] }
+  expect(diff(m, undefined, defaults).episodeIds).toEqual([130, 140])
+  expect(diff({ ...m, anime: { ...anime, total: 0 } }, undefined, defaults).ready).toBe(false)
+  expect(diff({ ...m, episodes: [ep(1.5), ep(2.5)] }, undefined, defaults).ready).toBe(false)
+  const empty = diff({ ...m, episodes: [ep(1, 0, 1)] }, undefined, defaults)
+  expect(empty.ready).toBe(true)
+  expect(empty.episodeIds).toEqual([])
+  expect(empty.issues).toContain('noEpisodes')
+  const unchanged = diff(
+    { ...m, kind: 'Probable', episodes: [ep(1, 2), ep(3, 2)] },
+    { ...existing, rate: 8 },
+    defaults,
+  )
+  expect(unchanged.category).toBe('Unchanged')
+})
+it('approves across pages without changing exclusions, manual episodes or ambiguous targets', () => {
+  const list = Array.from({ length: 110 }, (_, i) => ({
+    ...match,
+    kind: 'Probable' as const,
+    anime: { ...anime, id: i + 1 },
+    subject: { ...subject, id: i + 1 },
+  }))
+  const choices = { 1: { episodes: [20] }, 2: { skip: true } }
+  const rows = plans(list, new Map(), defaults, choices)
+  const unsafe = [
+    diff({ ...match, kind: 'Ambiguous', subject: undefined }, undefined, defaults),
+    diff({ ...match, kind: 'Unmatched', subject: undefined }, undefined, defaults),
+    diff(match, undefined, defaults, {}, true),
+    diff(match, existing, { ...defaults, comments: true, strategy: 'overwrite' }),
+    diff({ ...match, anime: { ...anime, type: 1 } }, existing, { ...defaults, strategy: 'overwrite' }),
+  ]
+  const filtered = bulkCandidates([...rows, ...unsafe], new Set([3]))
+  expect(filtered).toHaveLength(108)
+  const next = approveBatch(filtered, choices, true)
+  expect(next[1].episodes).toEqual([20])
+  expect(next[2]).toEqual({ skip: true })
+  expect(next[3]).toBeUndefined()
+  expect(plans(list, new Map(), defaults, next).filter((p) => p.ready)).toHaveLength(108)
+  expect(choices[1]).toEqual({ episodes: [20] })
+})
+it('keeps conflicting values by default and omits only uncertain progress in bulk', () => {
+  const m = { ...match, episodes: [ep(1), ep(3)] }
+  const before = { ...existing, ep_status: 0, type: 1 as const }
+  const rows = bulkCandidates([diff(m, before, defaults)], new Set())
+  const keep = approveBatch(rows, {}, true)
+  const after = diff(m, before, defaults, keep[1])
+  expect(after.patch).toEqual({ type: 2 })
+  expect(after.episodeIds).toEqual([])
+  expect(after.issues).toContain('omittedProgress')
+  expect(after.ready).toBe(true)
+  const replace = approveBatch(rows, {}, false)
+  expect(diff(m, before, defaults, replace[1]).patch).toEqual({ type: 2, rate: 8 })
+  expect(approveBatch(rows, { 1: { keep: true } }, false)[1].keep).toBe(true)
+  expect(approveBatch(rows, { 1: { accept: true } }, true)[1].keep).toBeUndefined()
+})
+it('keeps sequel punctuation distinct and checks the alias when English evidence is weak', async () => {
+  const show = { ...anime, title: 'Series!' }
+  const weak = { ...subject, name: 'Series!', platform: undefined }
+  const search = vi.fn(async (term: string) =>
+    term === 'Series!' ? [weak] : [{ ...subject, id: 11, name: '作品' }],
+  )
+  const api = mock({ search, episodes: async () => [] })
+  const found = await matchOne(
+    api,
+    show,
+    indexPairs([], async () => [[1, '作品', 2020]]),
+    undefined,
+    signal,
+  )
+  expect(search).toHaveBeenCalledTimes(2)
+  expect(found.kind).toBe('Ambiguous')
+  api.search = async () => [{ ...subject, name: 'Series!!' }]
+  expect((await matchOne(api, show, indexPairs([]), undefined, signal)).subject).toBeUndefined()
 })

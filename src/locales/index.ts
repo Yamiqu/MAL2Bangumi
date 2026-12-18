@@ -48,6 +48,11 @@ const messages: Record<string, [string, string]> = {
   protectedStatus: ['保留现有收藏状态', 'Existing status preserved'],
   protectedProgress: ['保留额外已看章节', 'Additional watched episodes preserved'],
   protectedComment: ['保留已有短评', 'Existing comment preserved'],
+  omittedProgress: [
+    '已跳过观看进度，可展开后重新勾选',
+    'Progress omitted. Open the list to select episodes',
+  ],
+  noEpisodes: ['Bangumi 暂无正片章节，已跳过进度', 'No regular episodes available. Progress excluded'],
   progressMismatch: [
     '现有进度高于章节记录，已跳过进度',
     'Progress exceeds marked episodes. Progress excluded',

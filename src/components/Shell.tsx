@@ -166,7 +166,7 @@ export function Footer() {
   return (
     <footer>
       <span>
-        MAL2Bangumi <span className="mono">v1.0.0</span>
+        MAL2Bangumi <span className="mono">v1.1.0</span>
       </span>
       <span>
         {t('映射数据', 'Mapping')} ·{' '}
@@ -180,6 +180,24 @@ export function Footer() {
         ·{' '}
         <a href="https://creativecommons.org/licenses/by/4.0/" rel="noreferrer" target="_blank">
           CC BY 4.0
+        </a>
+      </span>
+      <span>
+        {t('检索别名', 'Title hints')} ·{' '}
+        <a
+          href="https://github.com/manami-project/anime-offline-database"
+          rel="noreferrer"
+          target="_blank"
+        >
+          Anime Offline Database
+        </a>{' '}
+        ·{' '}
+        <a
+          href="https://github.com/manami-project/anime-offline-database/blob/master/LICENSE"
+          rel="noreferrer"
+          target="_blank"
+        >
+          ODbL 1.0 + DbCL 1.0
         </a>
       </span>
     </footer>

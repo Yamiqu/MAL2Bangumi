@@ -21,6 +21,8 @@ export type Issue =
   | 'protectedStatus'
   | 'protectedProgress'
   | 'progressMismatch'
+  | 'noEpisodes'
+  | 'omittedProgress'
   | 'numbering'
   | 'sizeMismatch'
   | 'droppedEpisode'

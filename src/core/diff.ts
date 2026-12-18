@@ -12,6 +12,10 @@ export function sameTags(a: string[], b: string[]) {
   return a.length === b.length && a.every((t) => b.includes(t))
 }
 
+export function needsEpisodes(issues: Issue[]) {
+  return issues.some((i) => i === 'sizeMismatch' || i === 'numbering' || i === 'droppedEpisode')
+}
+
 function progress(
   match: Match,
   before: Collection | undefined,
@@ -29,16 +33,30 @@ function progress(
     return []
   }
   if (choice !== undefined) {
+    if (!choice.length) issues.push('omittedProgress')
     const selected = new Set(choice)
     return normal.filter((e) => selected.has(e.episode.id) && e.type !== 2).map((e) => e.episode.id)
   }
+  if (!normal.length) {
+    issues.push('noEpisodes')
+    return []
+  }
+  if (normal.slice(anime.watched).some((e) => e.type === 2)) issues.push('protectedProgress')
+  if (normal.every((e) => e.type === 2)) return []
   if (anime.total && normal.length !== anime.total) issues.push('sizeMismatch')
   const first = normal.slice(0, anime.watched)
-  if (first.length < anime.watched || normal.some(({ episode }, i) => episode.sort !== i + 1))
+  // A complete season can continue the previous season's numbering, e.g. 13–24.
+  const start = normal[0].episode.sort
+  if (
+    first.length < anime.watched ||
+    !Number.isInteger(start) ||
+    start < 1 ||
+    (start !== 1 && anime.total !== normal.length) ||
+    normal.some(({ episode }, i) => episode.sort !== start + i)
+  )
     issues.push('numbering')
   if (first.some((e) => e.type === 3)) issues.push('droppedEpisode')
-  if (issues.some((issue) => ['sizeMismatch', 'numbering', 'droppedEpisode'].includes(issue))) return []
-  if (normal.slice(anime.watched).some((e) => e.type === 2)) issues.push('protectedProgress')
+  if (needsEpisodes(issues)) return []
   return first.filter((e) => e.type !== 2).map((e) => e.episode.id)
 }
 
@@ -118,16 +136,16 @@ export function diff(
     if (conflicts.includes('comments')) delete patch.comment
   }
   if (opts.progress && a.watched) plan.episodeIds = progress(match, before, decision.episodes, issues)
-  const needEpisodes = issues.some((i) => ['sizeMismatch', 'numbering', 'droppedEpisode'].includes(i))
+  const reviewProgress = needsEpisodes(issues)
+  if (!reviewProgress && !Object.keys(patch).length && !plan.episodeIds.length) {
+    plan.category = issues.length ? 'Skipped' : 'Unchanged'
+    return plan
+  }
   if (
-    needEpisodes ||
+    reviewProgress ||
     (conflicts.length && !decision.accept && (!decision.keep || conflicts.includes('verifyMatch')))
   ) {
     plan.category = 'Conflict'
-    return plan
-  }
-  if (!Object.keys(patch).length && !plan.episodeIds.length) {
-    plan.category = issues.length ? 'Skipped' : 'Unchanged'
     return plan
   }
   plan.category = before ? 'Update' : 'New'
@@ -149,4 +167,33 @@ export function plans(
     const id = m.subject?.id ?? 0
     return diff(m, existing.get(id), options, choices[m.anime.id], (counts.get(id) ?? 0) > 1)
   })
+}
+
+// Only resolve single-target plans. Regressions and destructive replacements stay per-row.
+export function bulkCandidates(rows: Plan[], exclude: Set<number>) {
+  return rows.filter(
+    (p) =>
+      p.category === 'Conflict' &&
+      p.match.subject &&
+      !exclude.has(p.match.anime.id) &&
+      !p.issues.includes('collision') &&
+      p.conflicts.every((c) => c === 'verifyMatch' || c === 'rating' || c === 'status'),
+  )
+}
+
+export function approveBatch(candidates: Plan[], choices: Record<number, Decision>, keep: boolean) {
+  const next = { ...choices }
+  for (const plan of candidates) {
+    const id = plan.match.anime.id
+    const previous = choices[id]
+    const fields = plan.conflicts.some((c) => c !== 'verifyMatch')
+    next[id] = {
+      ...previous,
+      ...(plan.conflicts.length && !previous?.accept
+        ? { accept: true, keep: previous?.keep || (fields && keep) }
+        : {}),
+      ...(needsEpisodes(plan.issues) ? { episodes: [] } : {}),
+    }
+  }
+  return next
 }

@@ -215,6 +215,7 @@ export class Bangumi {
       keyword,
       filter: { type: [2] },
     })
+    if (page.data === null && !page.total) return []
     check(Array.isArray(page.data))
     return page.data.filter((s) => s.type === 2 && id(s.id) && typeof s.name === 'string').map(compact)
   }

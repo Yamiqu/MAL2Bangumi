@@ -92,6 +92,9 @@ function Workflow({ reset }: { reset: () => void }) {
   const retry = modal === 'retry'
   const failedIds = new Set(failures.map((f) => f.malId))
   const pending = retry ? selected.filter((p) => failedIds.has(p.match.anime.id)) : selected
+  const omitted = pending.filter((p) =>
+    p.issues.some((i) => i === 'omittedProgress' || i === 'noEpisodes' || i === 'progressMismatch'),
+  ).length
   const totals = { status: 0, rating: 0, tags: 0, comments: 0, progress: 0 }
   for (const plan of pending) {
     if (plan.patch.type) totals.status++
@@ -347,7 +350,7 @@ function Workflow({ reset }: { reset: () => void }) {
             )
           }}
           choices={choices}
-          decide={(id, d) => setChoices({ ...choices, [id]: d })}
+          setChoices={setChoices}
           replace={(m, saved) => {
             setMatches(matches.map((row) => (row.anime.id === m.anime.id ? m : row)))
             setChoices({ ...choices, [m.anime.id]: {} })
@@ -452,6 +455,14 @@ function Workflow({ reset }: { reset: () => void }) {
                   'Only selected changes will be sent. New entries use Bangumi’s default visibility and may appear publicly on the timeline. Completed writes cannot be undone here.',
                 )}
               </p>
+              {omitted > 0 && (
+                <p className="warning mt-2">
+                  {t(
+                    `${omitted} 条仅同步其他字段，观看进度保持原样。`,
+                    `Progress stays unchanged on ${omitted} entries. Only other fields will sync.`,
+                  )}
+                </p>
+              )}
               <p className="row flex-wrap mt-4">
                 <ShieldCheck size={17} />
                 {Object.entries(totals)
