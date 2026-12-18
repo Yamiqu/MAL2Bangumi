@@ -1,8 +1,10 @@
 # MAL2Bangumi
 
-[简体中文](README.zh-CN.md) · [Open the app on GitHub Pages](https://yamiqu.github.io/MAL2Bangumi/) (available after the first deployment)
+**[Open MAL2Bangumi](https://yamiqu.github.io/MAL2Bangumi/)** · [简体中文](README.zh-CN.md)
 
 Migrate an **anime** collection from MyAnimeList to Bangumi in your browser. Preview differences, resolve uncertain matches and choose what to write. This static React app has no backend, account database, analytics or background sync. The interface supports English and Simplified Chinese, light and dark themes, keyboard navigation and mobile screens.
+
+Tap the progress dial to change colors. The lightning button toggles animations. The app also honors your device’s reduced motion setting. The scanning light indicates a task without a known total. Counts and percentages reflect processed entries.
 
 ## Import a list
 
@@ -30,7 +32,7 @@ Migrate an **anime** collection from MyAnimeList to Bangumi in your browser. Pre
 
 ## Privacy and limits
 
-Parsing runs in a worker. Files never leave your device. The token stays in memory and is only sent in the authorization header to `https://api.bgm.tv`. Requests exclude browser credentials and reject redirects. Other than static assets and the bundled mapping, the app contacts only that API. It receives ID and fallback title queries and, after confirmation, the chosen fields and episode IDs. Theme, language and optionally manual ID pairs are the only local preferences. Treat downloaded files as sensitive. The snapshot is the original anime collection list, including private comments and counters. It is not an episode-level restore file.
+Parsing runs in a worker. Files never leave your device. The token stays in memory and is only sent in the authorization header to `https://api.bgm.tv`. Requests exclude browser credentials and reject redirects. Other than static assets and the bundled mapping, the app contacts only that API. It receives ID and fallback title queries and, after confirmation, the chosen fields and episode IDs. Theme, language, animation settings and optionally manual ID pairs are the only local preferences. Treat downloaded files as sensitive. The snapshot is the original anime collection list, including private comments and counters. It is not an episode-level restore file.
 
 Use a modern browser with Fetch, Web Workers, AbortSignal and DecompressionStream (or extract gzip yourself). Limits include 20 MiB before and after decompression, 15,000 entries and a 30-second parser timeout. Manga, reverse sync and scheduled user sync are outside v1. Public ID coverage is incomplete. Network restrictions, API changes, account permissions or rate limits can prevent sync. Reads and throttled requests have bounded retries. Uncertain writes require reconciliation. Concurrent edits between a check and write cannot be ruled out.
 

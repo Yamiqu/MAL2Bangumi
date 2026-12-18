@@ -429,10 +429,6 @@ dialog .help p {
   border: 1px solid currentColor;
   border-radius: 10px;
 }
-progress {
-  width: 100%;
-  accent-color: #315fd1;
-}
 .table-card {
   padding: 0;
   overflow: hidden;
@@ -681,12 +677,6 @@ progress {
   }
   input:not([type='checkbox'], [type='file']) {
     font-size: 16px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  * {
-    transition: none !important;
-    animation: none !important;
   }
 }
 @media (max-width: 640px) {

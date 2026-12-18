@@ -5,13 +5,13 @@ import {
   CheckCircle2,
   Download,
   KeyRound,
-  LoaderCircle,
   RefreshCw,
   ShieldCheck,
   TriangleAlert,
 } from 'lucide-react'
 import { Bangumi, message } from './api/bangumi'
 import { Header, Footer, Steps, Link, tokenUrl } from './components/Shell'
+import { Transfer } from './components/Transfer'
 import { Button } from './components/ui/button'
 import { Dialog } from './components/ui/dialog'
 import { Import, Stats, type List } from './components/Import'
@@ -196,15 +196,8 @@ function Workflow({ reset }: { reset: () => void }) {
     </label>
   )
   const progressBox = (
-    <div role="status" className="mt-6">
-      <div className="row mb-3">
-        <LoaderCircle className="animate-spin blue shrink-0" size={18} />
-        <span className="truncate">{progress.title || t('正在连接…', 'Connecting…')}</span>
-        <strong className="ml-auto shrink-0">
-          {progress.n} / {progress.total || '—'}
-        </strong>
-      </div>
-      <progress aria-label={t('进度', 'Progress')} max={progress.total || 1} value={progress.n} />
+    <div className="mt-6">
+      <Transfer phase={step === 1 ? 'connect' : step === 2 ? 'match' : 'sync'} {...progress} />
       <div className="actions">
         <Button variant="outline" onClick={() => request.current?.abort()}>
           {t('取消后续请求', 'Cancel remaining requests')}
@@ -241,59 +234,62 @@ function Workflow({ reset }: { reset: () => void }) {
               'Verify your token to read your anime collection, including private entries.',
             )}
           </p>
-          <Stats list={list} />
-          <form
-            className="mt-7"
-            onSubmit={(e) => {
-              e.preventDefault()
-              connect()
-            }}
-          >
-            <div className="row justify-between flex-wrap mb-2">
-              <label htmlFor="token">
-                <KeyRound size={16} />
-                Personal Access Token
-              </label>
-              <Link href={tokenUrl}>{t('获取令牌', 'Get a token')}</Link>
-            </div>
-            <input
-              ref={token}
-              id="token"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              required
-              className="w-full"
-              disabled={busy}
-              placeholder={t('粘贴 Bangumi 访问令牌', 'Paste a Bangumi access token')}
-            />
-            <p className="muted text-[13px] mt-3">
-              {t(
-                '令牌仅在内存中保存，只发送给 api.bgm.tv。刷新页面或重新开始即可清除。',
-                'Kept in memory and sent only to api.bgm.tv. Reload or start over to clear it.',
-              )}
-            </p>
-            {!busy && (
-              <div className="actions">
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => {
-                    setError('')
-                    go(0)
-                  }}
-                >
-                  <ArrowLeft />
-                  {t('返回', 'Back')}
-                </Button>
-                <Button>
-                  {t('验证并读取收藏', 'Verify and load collection')}
-                  <ArrowRight />
-                </Button>
-              </div>
-            )}
-          </form>
-          {busy && progressBox}
+          {busy ? (
+            progressBox
+          ) : (
+            <>
+              <Stats list={list} />
+              <form
+                className="mt-7"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  connect()
+                }}
+              >
+                <div className="row justify-between flex-wrap mb-2">
+                  <label htmlFor="token">
+                    <KeyRound size={16} />
+                    Personal Access Token
+                  </label>
+                  <Link href={tokenUrl}>{t('获取令牌', 'Get a token')}</Link>
+                </div>
+                <input
+                  ref={token}
+                  id="token"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  required
+                  className="w-full"
+                  disabled={busy}
+                  placeholder={t('粘贴 Bangumi 访问令牌', 'Paste a Bangumi access token')}
+                />
+                <p className="muted text-[13px] mt-3">
+                  {t(
+                    '令牌仅在内存中保存，只发送给 api.bgm.tv。刷新页面或重新开始即可清除。',
+                    'Kept in memory and sent only to api.bgm.tv. Reload or start over to clear it.',
+                  )}
+                </p>
+                <div className="actions">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setError('')
+                      go(0)
+                    }}
+                  >
+                    <ArrowLeft />
+                    {t('返回', 'Back')}
+                  </Button>
+                  <Button>
+                    {t('验证并读取收藏', 'Verify and load collection')}
+                    <ArrowRight />
+                  </Button>
+                </div>
+              </form>
+            </>
+          )}
         </section>
       )}
       {step === 2 && session && list && (

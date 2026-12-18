@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react'
-import { ArrowRight, FileCode2, FolderOpen, LockKeyhole, RefreshCw, LoaderCircle } from 'lucide-react'
+import { ArrowRight, FileCode2, FolderOpen, LockKeyhole, RefreshCw } from 'lucide-react'
 import type { Imported } from '../core/parser'
 import { useText } from '../locales'
 import { Button } from './ui/button'
+import { Transfer } from './Transfer'
 import { Help } from './Shell'
 
 export type List = Imported & { name: string }
@@ -167,7 +168,9 @@ export function Import({
             e.target.value = ''
           }}
         />
-        {list && !busy ? (
+        {busy ? (
+          <Transfer phase="import" />
+        ) : list ? (
           <div className="mt-7">
             <Stats list={list} />
             <div className="actions">
@@ -196,29 +199,22 @@ export function Import({
               if (f && !busy) upload(f)
             }}
           >
-            {busy ? (
-              <div role="status">
-                <LoaderCircle className="animate-spin mx-auto mb-3" />
-                {t('正在本地解析…', 'Reading locally…')}
-              </div>
-            ) : (
-              <>
-                <FileArt />
-                <h2>
-                  {drag
-                    ? t('松开以导入', 'Drop to import')
-                    : t('拖放 MAL 导出文件到这里', 'Drop your MAL export here')}
-                </h2>
-                <p className="muted">
-                  {t('支持', 'Supports')} <code>.xml</code> {t('或', 'or')} <code>.xml.gz</code>{' '}
-                  <span>·</span> {t('最大 20 MB（解压后）', '20 MB max uncompressed')}
-                </p>
-                <Button size="lg" onClick={() => file.current?.click()}>
-                  <FolderOpen />
-                  {t('选择文件', 'Choose file')}
-                </Button>
-              </>
-            )}
+            <div className="file-orbit">
+              <FileArt />
+            </div>
+            <h2>
+              {drag
+                ? t('松开以导入', 'Drop to import')
+                : t('拖放 MAL 导出文件到这里', 'Drop your MAL export here')}
+            </h2>
+            <p className="muted">
+              {t('支持', 'Supports')} <code>.xml</code> {t('或', 'or')} <code>.xml.gz</code>{' '}
+              <span>·</span> {t('最大 20 MB（解压后）', '20 MB max uncompressed')}
+            </p>
+            <Button size="lg" onClick={() => file.current?.click()}>
+              <FolderOpen />
+              {t('选择文件', 'Choose file')}
+            </Button>
           </div>
         )}
         <div className="private row">

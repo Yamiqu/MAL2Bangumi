@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   BookOpen,
   Check,
@@ -9,10 +9,13 @@ import {
   Moon,
   ShieldCheck,
   Sun,
+  Zap,
+  ZapOff,
 } from 'lucide-react'
 import { Button } from './ui/button'
 import { Dialog } from './ui/dialog'
 import { useText } from '../locales'
+import { read, remember } from '../utils/storage'
 
 export const repo = 'https://github.com/Yamiqu/MAL2Bangumi'
 export const tokenUrl = 'https://next.bgm.tv/demo/access-token'
@@ -85,6 +88,11 @@ export function Header({
 }) {
   const { t } = useText()
   const [help, setHelp] = useState(false)
+  const [motion, setMotion] = useState(() => read('motion') !== 'off')
+  useEffect(() => {
+    document.documentElement.classList.toggle('motion-off', !motion)
+  }, [motion])
+  const motionLabel = motion ? t('关闭动效', 'Turn off animations') : t('开启动效', 'Turn on animations')
   const theme = dark ? t('切换到浅色', 'Light mode') : t('切换到深色', 'Dark mode')
   return (
     <header>
@@ -112,6 +120,19 @@ export function Header({
           >
             <Languages />
             {t('EN', '中文')}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="motion-switch"
+            onClick={() => {
+              remember('motion', motion ? 'off' : undefined)
+              setMotion(!motion)
+            }}
+            title={motionLabel}
+            aria-label={motionLabel}
+          >
+            {motion ? <Zap className="blue" fill="currentColor" /> : <ZapOff />}
           </Button>
           <Button variant="ghost" size="icon" onClick={toggleTheme} title={theme} aria-label={theme}>
             {dark ? <Sun /> : <Moon />}
@@ -166,7 +187,7 @@ export function Footer() {
   return (
     <footer>
       <span>
-        MAL2Bangumi <span className="mono">v1.1.0</span>
+        MAL2Bangumi <span className="mono">v1.2.0</span>
       </span>
       <span>
         {t('映射数据', 'Mapping')} ·{' '}

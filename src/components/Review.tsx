@@ -488,7 +488,7 @@ export function Review({
           'Dates, rewatches, priority and storage are excluded. Tags and comments are optional.',
         )}
       </p>
-      <div className="row flex-wrap my-4 gap-1">
+      <div className="review-filters row flex-wrap my-4 gap-1">
         {['', ...categories].map((c) => (
           <Button
             key={c}
