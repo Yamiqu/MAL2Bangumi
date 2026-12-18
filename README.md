@@ -48,4 +48,4 @@ In **Settings → Pages → Build and deployment**, choose **GitHub Actions**. P
 
 ## Contributing
 
-Start with [AGENTS.md](AGENTS.md). Include reproduction steps, synthetic samples, regression tests and both UI languages where applicable. Use mocks for all write tests. Keep tokens, real exports and private snapshots out of issues and commits.
+Include reproduction steps, synthetic samples, regression tests and both UI languages where applicable. Use mocks for all write tests. Keep tokens, real exports and private snapshots out of issues and commits.
