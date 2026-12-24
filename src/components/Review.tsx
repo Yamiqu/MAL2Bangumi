@@ -780,10 +780,6 @@ export function Review({
           close={() => setEditing(undefined)}
           apply={(m, saved) => {
             replace(m, saved)
-            setExpand({
-              id: m.anime.id,
-              position: displayed.findIndex((p) => p.match.anime.id === m.anime.id),
-            })
             setEditing(undefined)
             if (m.kind === 'Manual' && m.subject && pickAfterRemap(m.subject.id))
               openEpisodes(m.anime.id)

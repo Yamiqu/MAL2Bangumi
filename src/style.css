@@ -479,7 +479,7 @@ dialog .help p {
 .tools {
   padding: 12px 18px;
 }
-@media (min-height: 600px) {
+@media (min-height: 600px) and (min-width: 641px) {
   .sync-bar {
     position: sticky;
     bottom: max(8px, env(safe-area-inset-bottom));
