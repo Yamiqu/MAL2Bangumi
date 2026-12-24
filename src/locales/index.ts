@@ -38,6 +38,7 @@ const messages: Record<string, [string, string]> = {
   success: ['成功', 'Successful'],
   partial: ['部分成功', 'Partial'],
   failed: ['失败', 'Failed'],
+  pending: ['待继续', 'Pending'],
   skipped: ['已跳过', 'Skipped'],
   invalidRate: ['评分无效，已忽略', 'Invalid rating omitted'],
   invalidProgress: ['进度缺失或无效，已忽略', 'Missing or invalid progress omitted'],
@@ -48,11 +49,9 @@ const messages: Record<string, [string, string]> = {
   protectedStatus: ['保留现有收藏状态', 'Existing status preserved'],
   protectedProgress: ['保留额外已看章节', 'Additional watched episodes preserved'],
   protectedComment: ['保留已有短评', 'Existing comment preserved'],
-  omittedProgress: [
-    '已跳过观看进度，可展开后重新勾选',
-    'Progress omitted. Open the list to select episodes',
-  ],
+  omittedProgress: ['已跳过观看进度，可重新选集', 'Progress omitted. You can choose episodes again'],
   noEpisodes: ['Bangumi 暂无正片章节，已跳过进度', 'No regular episodes available. Progress excluded'],
+  episodeLoad: ['章节读取失败，请重试或跳过进度', 'Could not load episodes. Retry or omit progress'],
   progressMismatch: [
     '现有进度高于章节记录，已跳过进度',
     'Progress exceeds marked episodes. Progress excluded',

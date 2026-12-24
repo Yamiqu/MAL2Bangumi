@@ -22,6 +22,7 @@ export type Issue =
   | 'protectedProgress'
   | 'progressMismatch'
   | 'noEpisodes'
+  | 'episodeLoad'
   | 'omittedProgress'
   | 'numbering'
   | 'sizeMismatch'
@@ -68,6 +69,7 @@ export interface Match {
   subject?: Subject
   candidates: Subject[]
   episodes?: EpisodeState[]
+  episodeError?: string
   error?: string
   inconsistent?: boolean
 }

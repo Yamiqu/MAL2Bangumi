@@ -8,7 +8,7 @@ export interface Result {
   title: string
   category: Plan['category']
   match: Plan['match']['kind']
-  status: 'success' | 'partial' | 'failed' | 'skipped'
+  status: 'success' | 'partial' | 'failed' | 'pending' | 'skipped'
   fields: string[]
   episodes: number[]
   error?: string
@@ -90,7 +90,7 @@ async function execute(api: Bangumi, user: string, plan: Plan, signal: AbortSign
   return result
 }
 export function retryable(result: Result) {
-  return result.status === 'failed' || result.status === 'partial'
+  return result.status === 'failed' || result.status === 'partial' || result.status === 'pending'
 }
 
 export async function batch<T, R>(
@@ -139,10 +139,12 @@ export async function sync(
       ({ p, i }) => p.ready && selected.has(p.match.anime.id) && (!previous || retryable(results[i])),
     )
   const seen = new Set<number>()
-  for (const { p } of queue) {
+  for (const { p, i } of queue) {
     const id = p.match.subject!.id
     if (seen.has(id)) throw Error('collision')
     seen.add(id)
+    // Cancellation leaves queued work resumable. Preserve earlier failures and partial receipts.
+    if (!previous) results[i].status = 'pending'
   }
   let halt: number | undefined
   await batch(

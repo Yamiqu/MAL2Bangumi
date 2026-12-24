@@ -415,6 +415,16 @@ dialog .help p {
   display: block;
   font-size: 21px;
 }
+@media (max-width: 520px) {
+  .result-stats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    row-gap: 12px;
+  }
+  .result-stats > div:nth-child(4) {
+    border-left: 0;
+  }
+}
 .warning,
 .error {
   color: var(--warn);
@@ -433,10 +443,43 @@ dialog .help p {
   padding: 0;
   overflow: hidden;
 }
+.review-options summary {
+  flex-wrap: wrap;
+}
+.review-options summary .muted {
+  margin-left: 8px;
+  font-size: 13px;
+}
+.review-options[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.review-controls {
+  display: contents;
+}
+.batch .episode-queue {
+  color: var(--blue);
+  border-color: var(--dash);
+  font-weight: 600;
+}
+.review-options select {
+  min-width: 0;
+}
+.review-filters button {
+  padding-inline: 10px;
+  gap: 6px;
+}
+.review-filters span {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  opacity: 0.85;
+}
+.sync-bar {
+  box-shadow: 0 5px 24px #1c2b5017;
+}
 .tools {
   padding: 12px 18px;
 }
-@media (min-height: 600px) {
+@media (min-height: 600px) and (min-width: 641px) {
   .sync-bar {
     position: sticky;
     bottom: max(8px, env(safe-area-inset-bottom));
@@ -455,7 +498,7 @@ dialog .help p {
 }
 .gridrow {
   display: grid;
-  grid-template-columns: 20px 1fr 1fr 110px 115px 36px;
+  grid-template-columns: 20px repeat(2, minmax(0, 1fr)) 145px 244px;
   align-items: center;
   gap: 14px;
   padding: 13px 18px;
@@ -467,34 +510,65 @@ dialog .help p {
   font-weight: 550;
   font-size: 13px;
 }
-.gridrow button {
+.gridrow .contents {
   text-align: left;
+}
+.gridrow.head span:last-child {
+  text-align: right;
+  padding-right: 9px;
+}
+.review-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.review-actions button {
+  padding-inline: 9px;
+  gap: 5px;
+}
+.review-actions .needs-pick {
+  color: var(--blue);
+  border-color: var(--dash);
+  background: var(--sky);
 }
 .review-item {
   border-bottom: 1px solid var(--line);
 }
-.review-item:hover {
+.review-item:hover,
+.review-item:has([aria-expanded='true']) {
   background: var(--sky);
 }
-.cell,
-.kind {
+.cell {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.cell small {
+.cell small,
+.plan-cell small {
   display: block;
+  margin-top: 3px;
   color: var(--muted);
   font-size: 12px;
 }
-.pill,
-.kind {
-  font-size: 13px;
+.plan-cell {
+  min-width: 0;
+  text-align: left;
 }
 .pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+.pill svg {
+  flex-shrink: 0;
+}
+[aria-expanded='true'] .pill svg {
+  transform: rotate(180deg);
 }
 .pill.New {
   color: var(--good);
@@ -515,33 +589,97 @@ dialog .help p {
 .compare {
   display: grid;
   grid-template-columns: 1fr repeat(3, 2fr);
-  gap: 6px 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
   margin: 14px auto;
   white-space: pre-wrap;
 }
-.episodes,
+.compare :is(b, span, strong) {
+  padding: 8px 12px;
+}
+.compare :is(span, strong) {
+  border-top: 1px solid var(--line);
+}
+.episode-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
+  max-height: 36svh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  gap: 7px;
+  padding: 5px;
+  margin: 12px -5px;
+}
+.episode-grid.with-names {
+  grid-template-columns: 1fr;
+}
+.episode-grid button {
+  font-variant-numeric: tabular-nums;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  min-height: 42px;
+  padding: 4px;
+}
+.episode-grid.with-names button {
+  text-align: left;
+  padding-inline: 10px;
+}
+.episode-grid button[aria-pressed='true'] {
+  color: white;
+  background: #315fd1;
+  border-color: transparent;
+}
+.episode-grid button:disabled {
+  color: var(--good);
+  background: color-mix(in srgb, var(--good) 8%, var(--panel));
+}
+.episode-grid button:not(:disabled):hover {
+  border-color: var(--blue);
+}
+.episode-grid small {
+  display: block;
+  font-size: 11px;
+}
+.episode-error {
+  color: var(--warn);
+  background: var(--sky);
+  border-radius: 10px;
+  margin-top: 14px;
+  padding: 14px;
+}
+.episode-error p {
+  margin-bottom: 10px;
+}
 .candidates {
   max-height: 34vh;
   overflow: auto;
   margin: 12px auto;
 }
-.episodes label,
 .candidates > div {
+  flex-wrap: wrap;
   padding: 10px 4px;
   border-bottom: 1px solid var(--line);
 }
-@media (max-width: 800px) {
+.candidates > div > div {
+  flex: 1 1 155px;
+}
+@media (max-width: 930px) {
   .gridrow {
-    grid-template-columns: 17px minmax(0, 1fr) minmax(0, 1fr) 32px;
-    gap: 9px;
+    grid-template-columns: 17px 1fr 1fr;
+    gap: 12px 9px;
     padding: 12px;
   }
-  .gridrow .kind {
-    grid-column: 2;
+  .review-controls {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+    flex-wrap: wrap;
   }
-  .gridrow button:last-child {
-    grid-column: 4;
-    grid-row: 1;
+  .review-actions button {
+    min-height: 38px;
   }
   .gridrow.head span:nth-last-child(-n + 2) {
     display: none;
@@ -561,11 +699,21 @@ dialog .help p {
     font-size: 13px;
     padding: 6px;
   }
-  .compare {
-    gap: 6px;
+  .compare :is(b, span, strong) {
+    padding: 7px 4px;
   }
 }
 @media (max-width: 640px) {
+  main.wide {
+    margin-top: 16px;
+  }
+  .wide .steps,
+  .wide .review-heading {
+    margin-bottom: 12px;
+  }
+  .wide h1 {
+    margin-bottom: 0;
+  }
   .nav {
     padding: 0 3%;
     height: 58px;
@@ -680,6 +828,46 @@ dialog .help p {
   }
 }
 @media (max-width: 640px) {
+  .card.review-options {
+    padding: 12px 14px;
+  }
+  .review-options summary .muted {
+    flex-basis: 100%;
+    margin: 0;
+    order: 1;
+  }
+  .review-filters {
+    gap: 4px;
+    margin-block: 10px;
+  }
+  .review-filters button {
+    padding-inline: 8px;
+    min-height: 35px;
+  }
+  .review-actions button {
+    padding-inline: 7px;
+  }
+  .review-actions {
+    margin-left: auto;
+  }
+  .batch button {
+    padding-inline: 8px;
+    min-height: 36px;
+  }
+  .batch select {
+    width: 100%;
+  }
+  .details button {
+    white-space: normal;
+    height: auto;
+    min-height: 36px;
+  }
+  .review-actions button svg {
+    display: none;
+  }
+  .card.sync-bar {
+    padding: 10px 14px;
+  }
   .compare {
     grid-template-columns: 60px repeat(3, minmax(0, 1fr));
   }

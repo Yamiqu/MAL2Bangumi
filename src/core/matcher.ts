@@ -77,21 +77,36 @@ function inconsistent(a: Anime, s: Subject, year?: number) {
   return differentWork(a, s, year) || !!(a.total && count && a.total !== count)
 }
 
+// Subject identity is still useful when only the episode service is unavailable.
+async function withEpisodes(api: Bangumi, match: Match, signal: AbortSignal): Promise<Match> {
+  if (!match.subject || !match.anime.watched) return match
+  try {
+    const episodes = await api.episodes(match.subject.id, signal)
+    return { ...match, episodes }
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof ApiError && [401, 429].includes(error.status)) throw error
+    return { ...match, episodeError: message(error) }
+  }
+}
+
 export async function manual(
   api: Bangumi,
   anime: Anime,
   subject: Subject,
   signal: AbortSignal,
 ): Promise<Match> {
-  const episodes = anime.watched ? await api.episodes(subject.id, signal) : undefined
-  return {
-    anime,
-    subject,
-    candidates: [subject],
-    kind: 'Manual',
-    episodes,
-    inconsistent: inconsistent(anime, subject),
-  }
+  return withEpisodes(
+    api,
+    {
+      anime,
+      subject,
+      candidates: [subject],
+      kind: 'Manual',
+      inconsistent: inconsistent(anime, subject),
+    },
+    signal,
+  )
 }
 
 export async function matchOne(
@@ -160,14 +175,16 @@ export async function matchOne(
       }
       if (!candidates.length) return { ...base, kind: 'Unmatched' }
     }
-    const episodes = subject && anime.watched ? await api.episodes(subject.id, signal) : undefined
-    return {
-      ...base,
-      kind,
-      subject,
-      episodes,
-      inconsistent: !!subject && inconsistent(anime, subject, year),
-    }
+    return await withEpisodes(
+      api,
+      {
+        ...base,
+        kind,
+        subject,
+        inconsistent: !!subject && inconsistent(anime, subject, year),
+      },
+      signal,
+    )
   } catch (error) {
     signal.throwIfAborted()
     if (error instanceof ApiError && [401, 429].includes(error.status)) throw error
