@@ -13,7 +13,15 @@ export function sameTags(a: string[], b: string[]) {
 }
 
 export function needsEpisodes(issues: Issue[]) {
-  return issues.some((i) => i === 'sizeMismatch' || i === 'numbering' || i === 'droppedEpisode')
+  return issues.some(
+    (i) => i === 'sizeMismatch' || i === 'numbering' || i === 'droppedEpisode' || i === 'episodeLoad',
+  )
+}
+
+export function regularEpisodes(match: Match) {
+  return (match.episodes ?? [])
+    .filter((e) => e.episode.type === 0)
+    .sort((a, b) => a.episode.sort - b.episode.sort)
 }
 
 function progress(
@@ -23,9 +31,11 @@ function progress(
   issues: Issue[],
 ) {
   const { episodes = [], anime } = match
-  const normal = episodes
-    .filter((e) => e.episode.type === 0)
-    .sort((a, b) => a.episode.sort - b.episode.sort)
+  if (match.episodeError) {
+    issues.push(choice?.length === 0 ? 'omittedProgress' : 'episodeLoad')
+    return []
+  }
+  const normal = regularEpisodes(match)
   const marked = episodes.filter((e) => e.type !== 0).length
   // A batch causes Bangumi to recalculate the counter, including non-normal episodes.
   if ((before?.ep_status ?? 0) > marked) {

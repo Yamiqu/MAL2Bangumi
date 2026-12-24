@@ -88,10 +88,11 @@ function Workflow({ reset }: { reset: () => void }) {
     [matches, existing, options, choices],
   )
   const selected = rows.filter((p) => p.ready && !exclude.has(p.match.anime.id))
-  const failures = results.filter(retryable)
+  const unfinished = results.filter(retryable)
+  const failures = unfinished.filter((r) => r.status !== 'pending')
   const retry = modal === 'retry'
-  const failedIds = new Set(failures.map((f) => f.malId))
-  const pending = retry ? selected.filter((p) => failedIds.has(p.match.anime.id)) : selected
+  const unfinishedIds = new Set(unfinished.map((r) => r.malId))
+  const pending = retry ? selected.filter((p) => unfinishedIds.has(p.match.anime.id)) : selected
   const omitted = pending.filter((p) =>
     p.issues.some((i) => i === 'omittedProgress' || i === 'noEpisodes' || i === 'progressMismatch'),
   ).length
@@ -347,6 +348,13 @@ function Workflow({ reset }: { reset: () => void }) {
           }}
           choices={choices}
           setChoices={setChoices}
+          refreshEpisodes={(match, episodes) => {
+            setMatches((items) =>
+              items.map((item) =>
+                item === match ? { ...item, episodes, episodeError: undefined } : item,
+              ),
+            )
+          }}
           replace={(m, saved) => {
             setMatches(matches.map((row) => (row.anime.id === m.anime.id ? m : row)))
             setChoices({ ...choices, [m.anime.id]: {} })
@@ -363,8 +371,8 @@ function Workflow({ reset }: { reset: () => void }) {
           <h1>{t('正在同步', 'Syncing collection')}</h1>
           <p className="muted">
             {t(
-              '取消会停止后续请求，已完成的更改会保留。',
-              'Cancelling stops future requests. Completed changes stay in place.',
+              '取消会停止后续请求，保留已完成的更改。可在本页继续未完成项。',
+              'Cancelling stops future requests. Completed changes stay in place. Resume here before leaving.',
             )}
           </p>
           {progressBox}
@@ -377,14 +385,22 @@ function Workflow({ reset }: { reset: () => void }) {
             @{session?.me.username} ·{' '}
             {t('报告包含所有导入的有效条目', 'Reports include all valid imported entries')}
           </p>
-          <div className="stats">
-            {['success', 'partial', 'failed', 'skipped'].map((k) => (
+          <div className="stats result-stats">
+            {['success', 'partial', 'failed', 'pending', 'skipped'].map((k) => (
               <div key={k}>
                 <strong>{results.filter((r) => r.status === k).length}</strong>
                 {label(k)}
               </div>
             ))}
           </div>
+          {!!unfinished.length && (
+            <p className="muted mt-4">
+              {t(
+                '继续时将重新核对未完成的条目，只补写缺失的改动。刷新或断开后将清除本次任务。',
+                'Resume rechecks unfinished entries and sends only missing changes. Reloading or disconnecting clears this task.',
+              )}
+            </p>
+          )}
           {!!failures.length && (
             <div className="max-h-60 overflow-auto my-4">
               {failures.map((r) => (
@@ -403,10 +419,10 @@ function Workflow({ reset }: { reset: () => void }) {
               <Download />
               CSV
             </Button>
-            {!!failures.length && (
+            {!!unfinished.length && (
               <Button onClick={() => setModal('retry')}>
                 <RefreshCw />
-                {t('仅重试失败项', 'Retry failures')} ({failures.length})
+                {t('继续未完成项', 'Resume unfinished')} ({unfinished.length})
               </Button>
             )}
           </div>
@@ -426,7 +442,7 @@ function Workflow({ reset }: { reset: () => void }) {
             modal === 'restart'
               ? t('重新开始？', 'Start over?')
               : retry
-                ? t('重试未完成的写入？', 'Retry unfinished writes?')
+                ? t('继续未完成的写入？', 'Resume unfinished writes?')
                 : t('确认同步到 Bangumi？', 'Sync to Bangumi?')
           }
           close={() => setModal(undefined)}
@@ -456,6 +472,14 @@ function Workflow({ reset }: { reset: () => void }) {
                   {t(
                     `${omitted} 条仅同步其他字段，观看进度保持原样。`,
                     `Progress stays unchanged on ${omitted} entries. Only other fields will sync.`,
+                  )}
+                </p>
+              )}
+              {retry && (
+                <p className="muted mt-4">
+                  {t(
+                    '以下为原计划上限，已完成的改动会自动略过。',
+                    'Original plan totals below. Completed changes will be skipped.',
                   )}
                 </p>
               )}

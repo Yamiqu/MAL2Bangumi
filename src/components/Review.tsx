@@ -6,10 +6,11 @@ import {
   Download,
   Search,
   SlidersHorizontal,
-  Pencil,
+  ListChecks,
   ChevronDown,
 } from 'lucide-react'
-import type { Match, Options, Plan, Decision, Subject, Collection } from '../types'
+import type { Match, Options, Plan, Decision, Subject, Collection, EpisodeState } from '../types'
+import { EpisodeDialog } from './EpisodeDialog'
 import { useText } from '../locales'
 import { Button } from './ui/button'
 import { Dialog } from './ui/dialog'
@@ -31,12 +32,14 @@ function MapDialog({
   api,
   index,
   apply,
+  pickEpisodes,
   close,
 }: {
   match: Match
   api: Bangumi
   index: Index
   apply: (m: Match, saved: boolean) => void
+  pickEpisodes: (id: number) => boolean
   close: () => void
 }) {
   const { t, label } = useText()
@@ -105,7 +108,7 @@ function MapDialog({
         )}
         {items.map((s) => (
           <div className="row justify-between" key={s.id}>
-            <div>
+            <div className="min-w-0">
               <Link href={'https://bgm.tv/subject/' + s.id}>{title(s)}</Link>
               <div className="muted text-xs">
                 {s.name_cn && s.name} #{s.id} · {s.date || '—'} · {s.platform} ·{' '}
@@ -123,7 +126,7 @@ function MapDialog({
                 })
               }
             >
-              {t('选用', 'Select')}
+              {pickEpisodes(s.id) ? t('选用并选集', 'Select & pick') : t('选用', 'Select')}
             </Button>
           </div>
         ))}
@@ -155,27 +158,20 @@ function Details({
   plan,
   decision,
   decide,
-  options,
 }: {
   plan: Plan
   decision: Decision
   decide: (d: Decision) => void
-  options: Options
 }) {
   const { t, label } = useText()
   const {
-    match: { anime: a, episodes = [], subject, error },
+    match: { anime: a, subject, error },
     before,
     patch,
     episodeIds,
     conflicts,
     issues,
   } = plan
-  const normal = episodes
-    .filter((e) => e.episode.type === 0)
-    .sort((a, b) => a.episode.sort - b.episode.sort)
-  const chosen = new Set(decision.episodes ?? episodeIds)
-  const [episodesOpen, setEpisodesOpen] = useState(() => needsEpisodes(issues))
   const fields = [
     [label('status'), label(a.type), before && label(before.type), patch.type && label(patch.type)],
     [label('rating'), a.rate, before?.rate, patch.rate],
@@ -233,66 +229,6 @@ function Details({
         <span>{before?.ep_status ?? '—'}</span>
         <strong className="blue">{episodeIds.length ? '+' + episodeIds.length : '—'}</strong>
       </div>
-      {subject &&
-        a.watched > 0 &&
-        normal.length > 0 &&
-        options.progress &&
-        !decision.skip &&
-        !issues.includes('collision') &&
-        !(before && options.strategy === 'skip') && (
-          <details open={episodesOpen} onToggle={(e) => setEpisodesOpen(e.currentTarget.open)}>
-            <summary>
-              {t('核对正片章节', 'Review regular episodes')} ({normal.length}) <ChevronDown size={14} />
-            </summary>
-            <p className="muted">
-              {t(
-                '只新增勾选的正片，已看和 SP 保留原样。',
-                'Only checked regular episodes will be added. Watched episodes and specials stay intact.',
-              )}
-            </p>
-            <div className="episodes">
-              {normal.map(({ episode: e, type }) => (
-                <label key={e.id}>
-                  <input
-                    type="checkbox"
-                    disabled={type === 2 || issues.includes('progressMismatch')}
-                    checked={type === 2 || chosen.has(e.id)}
-                    onChange={(ev) =>
-                      decide({
-                        ...decision,
-                        episodes: ev.target.checked
-                          ? [...chosen, e.id]
-                          : [...chosen].filter((n) => n !== e.id),
-                      })
-                    }
-                  />
-                  #{e.sort} {e.name_cn || e.name} · ID {e.id}{' '}
-                  {type === 2 ? t('已看', 'Watched') : type === 3 ? t('抛弃', 'Dropped') : ''}
-                </label>
-              ))}
-            </div>
-            <div className="row flex-wrap">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={issues.includes('progressMismatch')}
-                onClick={() =>
-                  decide({
-                    ...decision,
-                    episodes: normal
-                      .filter((e) => e.type !== 2 && e.type !== 3)
-                      .map((e) => e.episode.id),
-                  })
-                }
-              >
-                {t('全选未看正片（不含已抛弃）', 'Select all except watched or dropped')}
-              </Button>
-              <Button size="sm" variant="outline" onClick={() => decide({ ...decision, episodes: [] })}>
-                {t('跳过进度', 'Omit episodes')}
-              </Button>
-            </div>
-          </details>
-        )}
       <div className="row flex-wrap mt-3">
         {canAccept && conflicts.some((c) => c !== 'verifyMatch') && (
           <label>
@@ -319,7 +255,8 @@ function Details({
   )
 }
 
-const categories = ['New', 'Update', 'Unchanged', 'Conflict', 'Unmatched', 'Skipped']
+const categories = ['Conflict', 'Unmatched', 'New', 'Update', 'Unchanged', 'Skipped']
+const syncFields = ['status', 'rating', 'progress', 'tags', 'comments'] as const
 const kinds = ['Exact', 'Probable', 'Ambiguous', 'Unmatched', 'Manual']
 const pageSize = 25
 interface Props {
@@ -331,6 +268,7 @@ interface Props {
   existing: Collection[]
   choices: Record<number, Decision>
   setChoices: (d: Record<number, Decision>) => void
+  refreshEpisodes: (match: Match, episodes: EpisodeState[]) => void
   replace: (m: Match, saved: boolean) => void
   exclude: Set<number>
   setExclude: (next: Set<number>) => void
@@ -346,6 +284,7 @@ export function Review({
   existing,
   choices,
   setChoices,
+  refreshEpisodes,
   replace,
   exclude,
   setExclude,
@@ -359,6 +298,7 @@ export function Review({
   const [sort, setSort] = useState('')
   const [page, setPage] = useState(0)
   const [editing, setEditing] = useState<Match>()
+  const [episodeQueue, setEpisodeQueue] = useState<number[]>([])
   const [expand, setExpand] = useState<{ id: number; position: number }>()
   const [keep, setKeep] = useState(true)
   const [batch, setBatch] = useState<{ before: typeof choices; after: typeof choices; count: number }>()
@@ -405,6 +345,9 @@ export function Review({
   const probable = candidates.filter(
     (p) => p.conflicts.includes('verifyMatch') && !choices[p.match.anime.id]?.accept,
   ).length
+  const pendingEpisodes = filtered
+    .filter((p) => needsEpisodes(p.issues) && !exclude.has(p.match.anime.id))
+    .map((p) => p.match.anime.id)
   const omit = candidates.filter((p) => needsEpisodes(p.issues)).length
   const fields = candidates.some((p) => p.conflicts.some((c) => c !== 'verifyMatch'))
   function approve() {
@@ -414,6 +357,8 @@ export function Review({
     setKeep(true)
   }
   function planLabel(p: Plan) {
+    if (p.issues.includes('episodeLoad')) return t('章节读取失败', 'Load failed')
+    if (p.category === 'Unmatched') return t('待匹配', 'Find match')
     if (p.category !== 'Conflict') return label(p.category) + (p.issues.length ? ' !' : '')
     if (p.issues.includes('collision')) return t('重复目标', 'Duplicate')
     if (!p.match.subject) return t('选择条目', 'Pick match')
@@ -423,7 +368,33 @@ export function Review({
     return t('字段冲突', 'Field conflict')
   }
   const ready = filtered.filter((p) => p.ready)
+  const active = episodeQueue.length ? rows.find((p) => p.match.anime.id === episodeQueue[0]) : undefined
+  function openEpisodes(id: number) {
+    // Keep a stable queue even when resolving a conflict removes a row from the filter.
+    setEpisodeQueue([id, ...pendingEpisodes.filter((other) => other !== id)])
+  }
+  function canPick(match: Match, before: boolean) {
+    return (
+      options.progress &&
+      match.anime.watched > 0 &&
+      (before ? options.strategy !== 'skip' : options.status)
+    )
+  }
+  function pickAfterRemap(id: number) {
+    if (
+      !editing ||
+      !canPick(
+        editing,
+        existing.some((c) => c.subject_id === id),
+      )
+    )
+      return false
+    return !rows.some(
+      (p) => p.match !== editing && p.match.subject?.id === id && !choices[p.match.anime.id]?.skip,
+    )
+  }
   const all = !!ready.length && ready.every((p) => !exclude.has(p.match.anime.id))
+  const hidden = count - ready.filter((p) => !exclude.has(p.match.anime.id)).length
   function select(ids: number[], checked: boolean) {
     const next = new Set(exclude)
     for (const id of ids)
@@ -433,17 +404,35 @@ export function Review({
   }
   return (
     <>
-      <div className="row justify-between flex-wrap mb-5">
+      <div className="review-heading row justify-between flex-wrap mb-5">
         <h1>{t('核对同步计划', 'Review changes')}</h1>
         <Button size="sm" variant="outline" onClick={() => download('bangumi-snapshot.json', existing)}>
           <Download />
           {t('导出原收藏快照', 'Export original snapshot')}
         </Button>
       </div>
-      <div className="card compact">
-        <div className="row flex-wrap gap-4">
+      <details className="card compact review-options">
+        <summary>
+          <SlidersHorizontal size={16} />
+          <strong>
+            {options.strategy === 'merge'
+              ? t('安全合并', 'Merge safely')
+              : options.strategy === 'skip'
+                ? t('跳过已有', 'Skip existing')
+                : t('覆盖所选字段', 'Overwrite selected fields')}
+          </strong>
+          <span className="muted">
+            {syncFields
+              .filter((k) => options[k])
+              .map(label)
+              .join(' · ') || t('未选择字段', 'No fields selected')}
+          </span>
+          <span className="row blue ml-auto">
+            {t('调整', 'Edit')} <ChevronDown size={15} />
+          </span>
+        </summary>
+        <div className="row flex-wrap gap-4 mt-4">
           <label>
-            <SlidersHorizontal size={16} />
             {t('同步策略', 'Strategy')}
             <select
               value={options.strategy}
@@ -454,7 +443,7 @@ export function Review({
               <option value="overwrite">{t('覆盖所选字段', 'Overwrite selected fields')}</option>
             </select>
           </label>
-          {(['status', 'rating', 'progress', 'tags', 'comments'] as const).map((k) => (
+          {syncFields.map((k) => (
             <label key={k}>
               <input
                 type="checkbox"
@@ -476,31 +465,28 @@ export function Review({
                 'Keeps existing comments, additional progress, completed status and privacy.',
               )}{' '}
           {!options.status ? t('未选择状态时不新增收藏。', 'New entries require Status.') : ''}{' '}
+        </p>
+        <p className="muted text-xs">
           {t(
-            '匹配可靠且无冲突的改动已自动勾选。点击条目查看详情。',
-            'Reliable matches with no conflicts are preselected. Open a row for details.',
+            '不迁移观看日期、重看记录、优先级和存储信息。标签与短评可选。',
+            'Dates, rewatches, priority and storage are excluded. Tags and comments are optional.',
           )}
         </p>
-      </div>
-      <p className="muted text-xs mt-2">
-        {t(
-          '不迁移观看日期、重看记录、优先级和存储信息。标签与短评可选。',
-          'Dates, rewatches, priority and storage are excluded. Tags and comments are optional.',
-        )}
-      </p>
+      </details>
       <div className="review-filters row flex-wrap my-4 gap-1">
         {['', ...categories].map((c) => (
           <Button
             key={c}
             size="sm"
+            aria-pressed={category === c}
             variant={category === c ? 'default' : 'ghost'}
             onClick={() => {
               setCategory(c)
               resetPage()
             }}
           >
-            {c ? label(c) : t('全部', 'All')}{' '}
-            {c ? rows.filter((r) => r.category === c).length : rows.length}
+            {c ? label(c) : t('全部', 'All')}
+            <span>{c ? rows.filter((r) => r.category === c).length : rows.length}</span>
           </Button>
         ))}
       </div>
@@ -510,9 +496,9 @@ export function Review({
             <Search size={17} />
             <input
               type="search"
-              aria-label={t('搜索标题或 ID', 'Search titles or IDs')}
+              aria-label={t('筛选列表中的标题或 ID', 'Filter list by title or ID')}
               className="grow min-w-0"
-              placeholder={t('搜索标题或 ID', 'Search titles or IDs')}
+              placeholder={t('筛选列表中的标题或 ID', 'Filter list by title or ID')}
               value={query}
               onChange={(e) => {
                 setQuery(e.target.value)
@@ -549,37 +535,56 @@ export function Review({
             <option value="category">{t('按改动', 'Change')}</option>
           </select>
         </div>
-        {candidates.length > 0 ? (
+        {(pendingEpisodes.length > 0 || candidates.length > 0) && (
           <div className="tools batch row flex-wrap">
-            <Button size="sm" onClick={approve}>
-              {t('一键确认已匹配', 'Approve matched')} ({candidates.length})
-            </Button>
-            {fields && (
-              <select
-                aria-label={t('评分和状态冲突', 'Rating and status conflicts')}
-                value={keep ? 'keep' : 'replace'}
-                onChange={(e) => setKeep(e.target.value === 'keep')}
+            {pendingEpisodes.length > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="episode-queue"
+                onClick={() => setEpisodeQueue(pendingEpisodes)}
               >
-                <option value="keep">
-                  {t('冲突时保留 Bangumi 评分和状态', 'Keep conflicting Bangumi ratings and status')}
-                </option>
-                <option value="replace">
-                  {t('冲突时采用 MAL 评分和状态', 'Use MAL ratings and status for conflicts')}
-                </option>
-              </select>
+                <ListChecks />
+                {t('连续选集', 'Review episodes')} ({pendingEpisodes.length})
+              </Button>
             )}
-            <p className="muted text-xs">
-              {t('作用于筛选结果的所有页，暂不写入。', 'Applies across filtered pages. No writes yet.')}
-              {probable > 0 &&
-                t(` 含 ${probable} 条可能匹配。`, ` Includes ${probable} probable matches.`)}
-              {omit > 0 &&
-                t(
-                  ` 跳过 ${omit} 条无法对齐的观看进度。`,
-                  ` Skips uncertain progress on ${omit} entries.`,
+            {candidates.length > 0 && (
+              <>
+                <Button size="sm" variant="outline" onClick={approve}>
+                  {t('批量确认', 'Approve matched')} ({candidates.length})
+                </Button>
+                {fields && (
+                  <select
+                    aria-label={t('评分和状态冲突', 'Rating and status conflicts')}
+                    value={keep ? 'keep' : 'replace'}
+                    onChange={(e) => setKeep(e.target.value === 'keep')}
+                  >
+                    <option value="keep">
+                      {t('冲突时保留 Bangumi 评分和状态', 'Keep Bangumi ratings & status')}
+                    </option>
+                    <option value="replace">
+                      {t('冲突时采用 MAL 评分和状态', 'Use MAL ratings & status')}
+                    </option>
+                  </select>
                 )}
-            </p>
+                <p className="muted text-xs">
+                  {t(
+                    '作用于筛选结果的所有页，暂不写入。',
+                    'Applies across filtered pages. No writes yet.',
+                  )}
+                  {probable > 0 &&
+                    t(` 含 ${probable} 条可能匹配。`, ` Includes ${probable} probable matches.`)}
+                  {omit > 0 &&
+                    t(
+                      ` 跳过 ${omit} 条无法对齐的观看进度。`,
+                      ` Skips uncertain progress on ${omit} entries.`,
+                    )}
+                </p>
+              </>
+            )}
           </div>
-        ) : batch?.after === choices ? (
+        )}
+        {batch?.after === choices && (
           <div className="tools batch row flex-wrap" role="status">
             {t(
               `已一键确认 ${batch.count} 条，尚未写入。`,
@@ -596,7 +601,7 @@ export function Review({
               {t('撤销批量确认', 'Undo batch approval')}
             </Button>
           </div>
-        ) : null}
+        )}
         <div className="gridrow head">
           <input
             type="checkbox"
@@ -612,8 +617,8 @@ export function Review({
           />
           <span>MyAnimeList</span>
           <span>Bangumi</span>
-          <span>{t('匹配', 'Match')}</span>
-          <span>{t('计划', 'Plan')}</span>
+          <span>{t('计划与差异', 'Plan & changes')}</span>
+          <span>{t('操作', 'Actions')}</span>
         </div>
         {!displayed.length && (
           <p className="p-6 text-center muted">{t('没有符合条件的条目', 'No matching entries')}</p>
@@ -621,6 +626,18 @@ export function Review({
         {displayed.slice(current * pageSize, (current + 1) * pageSize).map((p, i) => {
           const { anime: a, subject: s, kind: k } = p.match
           const expanded = expand?.id === a.id
+          const episodeLabel = p.match.episodeError
+            ? t('重试章节', 'Retry episodes')
+            : t('选集', 'Episodes')
+          const matchLabel = s ? t('改配', 'Remap') : t('搜索匹配', 'Find match')
+          const showEpisodes =
+            s &&
+            canPick(p.match, !!p.before) &&
+            !choices[a.id]?.skip &&
+            !p.issues.includes('collision') &&
+            (p.match.episodeError || p.match.episodes?.some((e) => e.episode.type === 0))
+          const toggle = () =>
+            setExpand(expanded ? undefined : { id: a.id, position: current * pageSize + i })
           return (
             <div className="review-item" key={a.id}>
               <div className="gridrow">
@@ -631,13 +648,7 @@ export function Review({
                   checked={p.ready && !exclude.has(a.id)}
                   onChange={(e) => select([a.id], e.target.checked)}
                 />
-                <button
-                  className="contents group"
-                  aria-expanded={expanded}
-                  onClick={() =>
-                    setExpand(expanded ? undefined : { id: a.id, position: current * pageSize + i })
-                  }
-                >
+                <button className="contents group" aria-expanded={expanded} onClick={toggle}>
                   <span className="cell">
                     <strong className="group-hover:underline">{a.title}</strong>
                     <small>
@@ -645,7 +656,7 @@ export function Review({
                     </small>
                   </span>
                   <span className="cell">
-                    <strong>{s ? title(s) : '—'}</strong>
+                    <strong>{s ? title(s) : label(k)}</strong>
                     <small>
                       {p.before
                         ? [
@@ -653,23 +664,53 @@ export function Review({
                             (p.before.rate || '—') + ' ★',
                             p.before.ep_status + ' ' + t('集', 'eps'),
                           ].join(' · ')
-                        : t('无已有收藏', 'No collection')}
+                        : s
+                          ? t('暂无收藏', 'No collection')
+                          : t(
+                              `${p.match.candidates.length} 个候选`,
+                              `${p.match.candidates.length} candidates`,
+                            )}
                     </small>
                   </span>
-                  <span className="kind">{label(k)}</span>
-                  <span className={'pill ' + p.category}>
-                    {planLabel(p)}
-                    <ChevronDown size={13} />
-                  </span>
                 </button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={t('修改匹配', 'Remap') + ' ' + a.title}
-                  onClick={() => setEditing(p.match)}
-                >
-                  <Pencil />
-                </Button>
+                <div className="review-controls">
+                  <button
+                    className="plan-cell"
+                    aria-expanded={expanded}
+                    onClick={toggle}
+                    aria-label={t('查看差异', 'Compare') + ' · ' + a.title + ' · ' + planLabel(p)}
+                  >
+                    <span className={'pill ' + p.category}>
+                      {planLabel(p)}
+                      <ChevronDown size={13} />
+                    </span>
+                    <small>{s ? label(k) : t('查看详情', 'Details')}</small>
+                  </button>
+                  <div className="review-actions">
+                    {showEpisodes && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className={needsEpisodes(p.issues) ? 'needs-pick' : ''}
+                        aria-label={episodeLabel + ' · ' + a.title}
+                        onClick={() => openEpisodes(a.id)}
+                      >
+                        <ListChecks />
+                        {episodeLabel}
+                        {!!p.episodeIds.length && <span>+{p.episodeIds.length}</span>}
+                      </Button>
+                    )}
+                    <Button
+                      variant={s ? 'ghost' : 'outline'}
+                      size="sm"
+                      aria-label={matchLabel + ' · ' + a.title}
+                      onClick={() => setEditing(p.match)}
+                    >
+                      <Search />
+                      {matchLabel}
+                    </Button>
+                  </div>
+                </div>
               </div>
               {expanded && (
                 <Details
@@ -677,7 +718,6 @@ export function Review({
                   plan={p}
                   decision={choices[a.id] ?? {}}
                   decide={(d) => setChoices({ ...choices, [a.id]: d })}
-                  options={options}
                 />
               )}
             </div>
@@ -720,6 +760,11 @@ export function Review({
       <div className="card compact row justify-between mt-4 sync-bar">
         <span>
           {t('已选择', 'Selected')} <strong>{count}</strong> / {rows.length}
+          {hidden > 0 && (
+            <small className="block muted">
+              {t(`含筛选外 ${hidden} 条`, `${hidden} outside filter`)}
+            </small>
+          )}
         </span>
         <Button disabled={!count} onClick={confirm}>
           {t('确认同步', 'Review sync')}
@@ -729,6 +774,7 @@ export function Review({
       {editing && (
         <MapDialog
           match={editing}
+          pickEpisodes={pickAfterRemap}
           api={api}
           index={index}
           close={() => setEditing(undefined)}
@@ -739,6 +785,23 @@ export function Review({
               position: displayed.findIndex((p) => p.match.anime.id === m.anime.id),
             })
             setEditing(undefined)
+            if (m.kind === 'Manual' && m.subject && pickAfterRemap(m.subject.id))
+              openEpisodes(m.anime.id)
+          }}
+        />
+      )}
+      {active && (
+        <EpisodeDialog
+          key={active.match.anime.id}
+          plan={active}
+          api={api}
+          refresh={refreshEpisodes}
+          close={() => setEpisodeQueue([])}
+          hasNext={episodeQueue.length > 1}
+          save={(episodes, advance) => {
+            const id = active.match.anime.id
+            setChoices({ ...choices, [id]: { ...choices[id], episodes } })
+            setEpisodeQueue(advance ? episodeQueue.slice(1) : [])
           }}
         />
       )}

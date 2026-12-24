@@ -3,7 +3,7 @@ import type { Anime, Collection, EpisodeState, Match, Subject } from '../types'
 import { ApiError, type Bangumi } from '../api/bangumi'
 import { approveBatch, bulkCandidates, diff, defaults, plans } from './diff'
 import { matchOne, indexPairs } from './matcher'
-import { sync } from './sync'
+import { retryable, sync } from './sync'
 import { csv } from '../utils/download'
 const anime: Anime = {
   id: 1,
@@ -151,9 +151,128 @@ it('avoids unselected, stale, aborted or conflicting writes and escapes spreadsh
   const run = (ids: number[], s = signal) => sync(api, 'me', queue, new Set(ids), 1, s, vi.fn())
   expect((await run([1]))[0].error).toBe('stale')
   expect((await run([]))[0].status).toBe('skipped')
-  expect((await run([1], AbortSignal.abort()))[0].status).toBe('skipped')
+  expect((await run([1], AbortSignal.abort()))[0].status).toBe('pending')
   expect(api.save).not.toHaveBeenCalled()
   expect(csv([{ ...(await run([]))[0], title: '=evil("foo")' }])).toContain(`"'=evil(""foo"")"`)
+})
+
+it('resumes only selected, unfinished entries across repeated cancellations', async () => {
+  const queue = [1, 2, 3, 4].map((id) =>
+    diff(
+      {
+        ...match,
+        subject: { ...subject, id: id * 10 },
+        anime: { ...anime, id, watched: 0 },
+      },
+      undefined,
+      defaults,
+    ),
+  )
+  const save = vi.fn()
+  const collection = vi.fn().mockResolvedValue(undefined)
+  const api = mock({ collection, save })
+  const run = (previous?: Awaited<ReturnType<typeof sync>>) => {
+    const controller = new AbortController()
+    return sync(
+      api,
+      'me',
+      queue,
+      new Set([1, 2, 3, 4]),
+      1,
+      controller.signal,
+      (done) => {
+        if (done === 1) controller.abort()
+      },
+      previous,
+    )
+  }
+  const first = await sync(api, 'me', queue, new Set([1, 2, 3]), 1, AbortSignal.abort(), vi.fn())
+  const second = await run(first)
+  expect(second.map((r) => r.status)).toEqual(['success', 'pending', 'pending', 'skipped'])
+  expect(second.filter(retryable).map((r) => r.malId)).toEqual([2, 3])
+  expect(csv(second)).toContain('"pending"')
+  const third = await run(second)
+  expect(third.map((r) => r.status)).toEqual(['success', 'success', 'pending', 'skipped'])
+  collection.mockResolvedValueOnce({ ...existing, subject_id: 30 })
+  const last = await run(third)
+  expect(last[2]).toMatchObject({ status: 'failed', error: 'stale' })
+  expect(collection.mock.calls.map(([, id]) => id)).toEqual([10, 20, 30])
+  expect(save.mock.calls.map(([id]) => id)).toEqual([10, 20])
+})
+
+it('reconciles an interrupted episode write while resuming a pending entry', async () => {
+  const controller = new AbortController()
+  const second = { ...match, subject: { ...subject, id: 11 }, anime: { ...anime, id: 2, watched: 0 } }
+  const queue = plans([match, second], new Map(), defaults, {})
+  const save = vi.fn()
+  const watch = vi.fn(async () => {
+    controller.abort()
+    throw Error('timeout')
+  })
+  const api = mock({
+    collection: async () => undefined,
+    episodes: async () => match.episodes!,
+    save,
+    watch,
+  })
+  const selected = new Set([1, 2])
+  const first = await sync(api, 'me', queue, selected, 1, controller.signal, vi.fn())
+  expect(first.map((r) => r.status)).toEqual(['partial', 'pending'])
+  api.collection = async (_, id) => (id === 10 ? { ...existing, rate: anime.rate } : undefined)
+  api.episodes = async () => [ep(1, 2), ep(2, 2)]
+  const resumed = await sync(api, 'me', queue, selected, 1, signal, vi.fn(), first)
+  expect(resumed.map((r) => r.status)).toEqual(['success', 'success'])
+  expect(save.mock.calls.map(([id]) => id)).toEqual([10, 11])
+  expect(watch).toHaveBeenCalledOnce()
+})
+
+it.each([undefined, 10])(
+  'retains the subject on an episode-only error (manual ID %s)',
+  async (custom) => {
+    const api = mock({
+      subject: async () => subject,
+      episodes: async () => {
+        throw new ApiError(503)
+      },
+    })
+    const found = await matchOne(api, anime, indexPairs([[1, 10]]), custom, signal)
+    expect(found).toMatchObject({ subject, kind: custom ? 'Manual' : 'Exact', episodeError: 'server' })
+    const blocked = diff(found, undefined, defaults)
+    expect(blocked).toMatchObject({ category: 'Conflict', ready: false, issues: ['episodeLoad'] })
+    const omitted = diff(found, undefined, defaults, { episodes: [] })
+    expect(omitted).toMatchObject({ ready: true, issues: ['omittedProgress'], episodeIds: [] })
+    expect(omitted.patch).toEqual({ type: 2, rate: 8 })
+    const bulk = approveBatch(bulkCandidates([blocked], new Set()), {}, true)
+    expect(diff(found, undefined, defaults, bulk[anime.id])).toEqual(omitted)
+    const refreshed = { ...found, episodeError: undefined, episodes: [ep(1, 2), ep(2)] }
+    expect(diff(refreshed, undefined, defaults).episodeIds).toEqual([20])
+    expect(diff(refreshed, undefined, defaults, bulk[anime.id]).episodeIds).toEqual([])
+    expect(diff(found, undefined, { ...defaults, progress: false }).ready).toBe(true)
+    expect(diff(found, existing, defaults, { episodes: [] }).ready).toBe(false)
+    const save = vi.fn()
+    await sync(
+      mock({ collection: async () => undefined, save }),
+      'me',
+      [omitted],
+      new Set([1]),
+      1,
+      signal,
+      vi.fn(),
+    )
+    expect(save).toHaveBeenCalledWith(10, omitted.patch, true, signal)
+  },
+)
+
+it.each([401, 429])('still stops matching for episode API status %i', async (status) => {
+  const api = mock({
+    subject: async () => subject,
+    episodes: async () => {
+      throw new ApiError(status)
+    },
+  })
+  await expect(matchOne(api, anime, indexPairs([[1, 10]]), undefined, signal)).rejects.toMatchObject({
+    status,
+  })
 })
 
 it('falls back to a local Japanese alias on an English miss, sharing the dictionary', async () => {
