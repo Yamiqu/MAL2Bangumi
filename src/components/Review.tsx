@@ -299,11 +299,16 @@ export function Review({
   const [page, setPage] = useState(0)
   const [editing, setEditing] = useState<Match>()
   const [episodeQueue, setEpisodeQueue] = useState<number[]>([])
-  const [expand, setExpand] = useState<{ id: number; position: number }>()
+  const [editor, setEditor] = useState<{ id: number; position: number; onlyOnConflict?: boolean }>()
+  const expand =
+    editor?.onlyOnConflict &&
+    !rows.some((p) => p.match.anime.id === editor.id && p.category === 'Conflict')
+      ? undefined
+      : editor
   const [keep, setKeep] = useState(true)
   const [batch, setBatch] = useState<{ before: typeof choices; after: typeof choices; count: number }>()
   function resetPage() {
-    setExpand(undefined)
+    setEditor(undefined)
     setKeep(true)
     setPage(0)
   }
@@ -637,7 +642,7 @@ export function Review({
             !p.issues.includes('collision') &&
             (p.match.episodeError || p.match.episodes?.some((e) => e.episode.type === 0))
           const toggle = () =>
-            setExpand(expanded ? undefined : { id: a.id, position: current * pageSize + i })
+            setEditor(expanded ? undefined : { id: a.id, position: current * pageSize + i })
           return (
             <div className="review-item" key={a.id}>
               <div className="gridrow">
@@ -735,7 +740,7 @@ export function Review({
               aria-label={t('上一页', 'Previous')}
               disabled={!current}
               onClick={() => {
-                setExpand(undefined)
+                setEditor(undefined)
                 setPage(current - 1)
               }}
             >
@@ -748,7 +753,7 @@ export function Review({
               aria-label={t('下一页', 'Next')}
               disabled={current + 1 === pages}
               onClick={() => {
-                setExpand(undefined)
+                setEditor(undefined)
                 setPage(current + 1)
               }}
             >
@@ -780,6 +785,13 @@ export function Review({
           close={() => setEditing(undefined)}
           apply={(m, saved) => {
             replace(m, saved)
+            // A remap can move a new conflict outside the current filter.
+            if (expand?.id !== m.anime.id)
+              setEditor({
+                id: m.anime.id,
+                position: displayed.findIndex((p) => p.match.anime.id === m.anime.id),
+                onlyOnConflict: true,
+              })
             setEditing(undefined)
             if (m.kind === 'Manual' && m.subject && pickAfterRemap(m.subject.id))
               openEpisodes(m.anime.id)
