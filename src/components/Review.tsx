@@ -1,746 +1,490 @@
-import { useMemo, useRef, useState, useEffect } from 'react'
+import { useEffect, useState, useRef } from 'react'
+import { ArrowLeft, ArrowRight, ChevronLeft, ChevronRight, SlidersHorizontal, Undo2 } from 'lucide-react'
+import type { Session } from '../api/source'
+import type { Choices, Collection, Decision, Match, Options, Plan } from '../types'
+import type { Edits } from '../core/session'
 import {
-  ArrowRight,
-  ChevronLeft,
-  ChevronRight,
-  Download,
-  Search,
-  SlidersHorizontal,
-  ListChecks,
-  ChevronDown,
-} from 'lucide-react'
-import type { Match, Options, Plan, Decision, Subject, Collection, EpisodeState } from '../types'
-import { EpisodeDialog } from './EpisodeDialog'
+  approveBatch,
+  bulkCandidates,
+  fieldNames,
+  malId,
+  needsEpisodes,
+  pending,
+  plans,
+  revise,
+  type Bulk,
+} from '../core/diff'
 import { useText } from '../locales'
 import { Button } from './ui/button'
 import { Dialog } from './ui/dialog'
-import { Link } from './Shell'
-import { message, type Bangumi } from '../api/bangumi'
-import { manual, matchOne, type Index } from '../core/matcher'
-import { approveBatch, bulkCandidates, needsEpisodes } from '../core/diff'
-import { download } from '../utils/download'
-import { remember } from '../utils/storage'
+import { Detail } from './Detail'
 
-function title(subject: Subject) {
-  return subject.name_cn || subject.name
+type Props = Edits & {
+  rows: Plan[]
+  session: Session
+  options: Options
+  completed: Set<number>
+  existing: Map<number, Collection>
+  count: number
+  edit: (edits: Partial<Edits>, options?: Options, match?: Match) => void
+  preview: () => void
 }
-export function mappingKey(malId: number) {
-  return 'manual:' + malId
+const pageSize = 25
+function causes(p: Plan) {
+  const reasons = []
+  if (p.issues.includes('collision')) reasons.push('collision')
+  if (!p.match.subject || p.conflicts.includes('verifyMatch')) reasons.push('verifyMatch')
+  if (p.conflicts.some((c) => c !== 'verifyMatch')) reasons.push('fields')
+  if (needsEpisodes(p.issues)) reasons.push('progress')
+  if (p.match.error || p.match.episodeError) reasons.push('failed')
+  return reasons
 }
-function MapDialog({
-  match,
-  api,
-  index,
-  apply,
-  pickEpisodes,
+function OptionsDialog({
+  data,
   close,
+  apply,
 }: {
-  match: Match
-  api: Bangumi
-  index: Index
-  apply: (m: Match, saved: boolean) => void
-  pickEpisodes: (id: number) => boolean
+  data: Props
   close: () => void
+  apply: (o: Options, c: Choices) => void
 }) {
   const { t, label } = useText()
-  const [query, setQuery] = useState(match.anime.title)
-  const [items, setItems] = useState(match.candidates)
-  const [save, setSave] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const request = useRef<AbortController | null>(null)
-  useEffect(() => () => request.current?.abort(), [])
-  async function run(action: (s: AbortSignal) => Promise<void>) {
-    const controller = new AbortController()
-    request.current = controller
-    setError('')
-    setBusy(true)
-    try {
-      await action(controller.signal)
-    } catch (e) {
-      if (!controller.signal.aborted) setError(message(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-  const key = mappingKey(match.anime.id)
+  const [config, set] = useState(data.options)
+  const choices = revise(data.choices, data.options, config)
+  const rows = plans(data.session.matches, data.existing, config, choices, data.completed)
+  const summary = (p: Plan) =>
+    JSON.stringify([p.category, p.patch, p.episodeIds, p.conflicts, p.issues, p.reason])
+  const affected = rows.filter((p, i) => summary(data.rows[i]) !== summary(p)).length
   return (
-    <Dialog title={t('手动匹配', 'Match manually')} close={close}>
-      <h3>{match.anime.title}</h3>
-      <p className="muted mb-4">
-        MAL #{match.anime.id} · {match.anime.format} · {match.anime.total || '?'} {t('集', 'episodes')}
-      </p>
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault()
-          if (busy || !query.trim()) return
-          void run(async (s) => {
-            const value = query.trim()
-            const id = value.match(/^(?:#|https:\/\/(?:bgm\.tv|bangumi\.tv)\/subject\/)?(\d+)\/?$/)?.[1]
-            setItems(id ? [await api.subject(Number(id), s)] : await api.search(value, s))
-          })
-        }}
-      >
-        <input
-          className="grow min-w-0"
-          aria-label={t('搜索名称或条目 ID', 'Search by title or subject ID')}
-          placeholder={t('标题、ID 或链接', 'Title, ID or link')}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <Button disabled={busy}>
-          <Search />
-          {t('搜索', 'Search')}
-        </Button>
-      </form>
-      {busy && <p role="status">{t('正在查询…', 'Loading…')}</p>}
-      {error && (
-        <p className="warning" role="alert">
-          {label(error)}
-        </p>
-      )}
-      <div className="candidates">
-        {!items.length && (
-          <p className="muted">
-            {t('暂无候选，请尝试其他标题或 ID', 'No candidates. Try another title or an ID.')}
-          </p>
-        )}
-        {items.map((s) => (
-          <div className="row justify-between" key={s.id}>
-            <div className="min-w-0">
-              <Link href={'https://bgm.tv/subject/' + s.id}>{title(s)}</Link>
-              <div className="muted text-xs">
-                {s.name_cn && s.name} #{s.id} · {s.date || '—'} · {s.platform} ·{' '}
-                {s.eps || s.total_episodes || '?'} {t('集', 'eps')}
-              </div>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() =>
-                run(async (signal) => {
-                  const next = await manual(api, match.anime, s, signal)
-                  apply(next, remember(key, save ? String(s.id) : undefined))
-                })
-              }
-            >
-              {pickEpisodes(s.id) ? t('选用并选集', 'Select & pick') : t('选用', 'Select')}
-            </Button>
-          </div>
-        ))}
-      </div>
-      <div className="row flex-wrap justify-between">
-        <label>
-          <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
-          {t('在此浏览器记住映射', 'Remember ID pair in browser')}
-        </label>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          onClick={() =>
-            run(async (s) => {
-              const next = await matchOne(api, match.anime, index, undefined, s)
-              apply(next, remember(key))
-            })
-          }
+    <Dialog title={t('调整迁移设置', 'Migration settings')} close={close}>
+      <label>
+        {t('策略', 'Strategy')}
+        <select
+          value={config.strategy}
+          onChange={(e) => set({ ...config, strategy: e.target.value as Options['strategy'] })}
         >
-          {t('清除并重新匹配', 'Clear and rematch')}
-        </Button>
-      </div>
+          {['merge', 'skip', 'overwrite'].map((s) => (
+            <option key={s} value={s}>
+              {label(s)}
+            </option>
+          ))}
+        </select>
+      </label>
+      {(['status', 'rating', 'progress', 'tags', 'comments'] as const).map((k) => (
+        <label key={k}>
+          {label(k)}
+          <input
+            type="checkbox"
+            checked={config[k]}
+            onChange={() => set({ ...config, [k]: !config[k] })}
+          />
+        </label>
+      ))}
+      <p className="warning my-4">
+        {t('影响作品', 'Affected titles')} {affected} · {t('待核对', 'To review')}{' '}
+        {rows.filter(pending).length}
+      </p>
+      <Button onClick={() => apply(config, choices)}>{t('应用设置', 'Apply settings')}</Button>
     </Dialog>
   )
 }
 
-function Details({
-  plan,
-  decision,
-  decide,
-}: {
-  plan: Plan
-  decision: Decision
-  decide: (d: Decision) => void
-}) {
-  const { t, label } = useText()
-  const {
-    match: { anime: a, subject, error },
-    before,
-    patch,
-    episodeIds,
-    conflicts,
-    issues,
-  } = plan
-  const fields = [
-    [label('status'), label(a.type), before && label(before.type), patch.type && label(patch.type)],
-    [label('rating'), a.rate, before?.rate, patch.rate],
-    [label('tags'), a.tags.join(', '), before?.tags.join(', '), patch.tags?.join(', ')],
-    [label('comments'), a.comment, before?.comment, patch.comment],
-  ]
-  const canAccept =
-    subject &&
-    conflicts.length > 0 &&
-    (plan.ready || decision.keep || plan.category === 'Conflict') &&
-    !issues.includes('collision') &&
-    !decision.skip
+function Scope({ rows }: { rows: Plan[] }) {
+  const [open, setOpen] = useState(false)
+  const { t } = useText()
   return (
-    <div className="details">
-      <div className="row flex-wrap justify-between">
-        <span>
-          <Link href={'https://myanimelist.net/anime/' + a.id}>MAL #{a.id}</Link> · {a.format} ·{' '}
-          {a.watched}/{a.total || '?'} {t('集', 'eps')}
-        </span>
-        {subject && (
-          <span>
-            <Link href={'https://bgm.tv/subject/' + subject.id}>
-              {subject.name} #{subject.id}
-            </Link>{' '}
-            · {subject.date} · {subject.platform} · {subject.eps || subject.total_episodes || '?'}{' '}
-            {t('集', 'eps')}
-          </span>
-        )}
-      </div>
-      {error && (
-        <p role="alert" className="warning">
-          {label(error)}
-        </p>
-      )}
-      {issues.map((issue) => (
-        <p key={issue} className="warning">
-          {label(issue)}
-        </p>
-      ))}
-      <div className="compare">
-        <b>{t('字段', 'Field')}</b>
-        <b>MAL</b>
-        <b>Bangumi</b>
-        <b>{t('拟写入', 'To write')}</b>
-        {fields.map(([name, source, old, target]) => (
-          <div className="contents" key={name}>
-            <span>{name}</span>
-            <span>{source || '—'}</span>
-            <span>{old || '—'}</span>
-            <strong className="blue">{target || '—'}</strong>
-          </div>
-        ))}
-        <span>{label('progress')}</span>
-        <span>{a.watched}</span>
-        <span>{before?.ep_status ?? '—'}</span>
-        <strong className="blue">{episodeIds.length ? '+' + episodeIds.length : '—'}</strong>
-      </div>
-      <div className="row flex-wrap mt-3">
-        {canAccept && conflicts.some((c) => c !== 'verifyMatch') && (
-          <label>
-            <input
-              type="checkbox"
-              checked={!!decision.keep}
-              onChange={(e) => decide({ ...decision, keep: e.target.checked, accept: false })}
-            />
-            {t('冲突字段保留 Bangumi 值', 'Keep Bangumi values for conflicting fields')}
-          </label>
-        )}
-        {canAccept && (!decision.keep || conflicts.includes('verifyMatch')) && (
-          <Button size="sm" onClick={() => decide({ ...decision, accept: !decision.accept })}>
-            {decision.accept
-              ? t('撤销确认', 'Undo approval')
-              : t('确认以上改动', 'Approve changes') + ' · ' + conflicts.map(label).join(' / ')}
-          </Button>
-        )}
-        <Button size="sm" variant="outline" onClick={() => decide({ skip: !decision.skip })}>
-          {decision.skip ? t('恢复条目', 'Restore') : t('跳过此条', 'Skip this entry')}
-        </Button>
-      </div>
-    </div>
+    <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        {t('查看影响范围', 'View affected titles')} · {rows.length}
+      </summary>
+      {open && rows.map((p) => <p key={malId(p)}>{p.match.anime.title}</p>)}
+    </details>
   )
 }
-
-const categories = ['Conflict', 'Unmatched', 'New', 'Update', 'Unchanged', 'Skipped']
-const syncFields = ['status', 'rating', 'progress', 'tags', 'comments'] as const
-const kinds = ['Exact', 'Probable', 'Ambiguous', 'Unmatched', 'Manual']
-const pageSize = 25
-interface Props {
-  rows: Plan[]
-  api: Bangumi
-  index: Index
-  options: Options
-  change: (opts: Options) => void
-  existing: Collection[]
-  choices: Record<number, Decision>
-  setChoices: (d: Record<number, Decision>) => void
-  refreshEpisodes: (match: Match, episodes: EpisodeState[]) => void
-  replace: (m: Match, saved: boolean) => void
-  exclude: Set<number>
-  setExclude: (next: Set<number>) => void
-  count: number
-  confirm: () => void
-}
-export function Review({
+function BulkDialog({
   rows,
-  api,
-  index,
-  options,
-  change,
-  existing,
   choices,
-  setChoices,
-  refreshEpisodes,
-  replace,
-  exclude,
-  setExclude,
-  count,
-  confirm,
-}: Props) {
-  const { t, label } = useText()
-  const [category, setCategory] = useState('')
-  const [kind, setKind] = useState('')
-  const [query, setQuery] = useState('')
-  const [sort, setSort] = useState('')
-  const [page, setPage] = useState(0)
-  const [editing, setEditing] = useState<Match>()
-  const [episodeQueue, setEpisodeQueue] = useState<number[]>([])
-  const [editor, setEditor] = useState<{ id: number; position: number; onlyOnConflict?: boolean }>()
-  const expand =
-    editor?.onlyOnConflict &&
-    !rows.some((p) => p.match.anime.id === editor.id && p.category === 'Conflict')
-      ? undefined
-      : editor
-  const [keep, setKeep] = useState(true)
-  const [batch, setBatch] = useState<{ before: typeof choices; after: typeof choices; count: number }>()
-  function resetPage() {
-    setEditor(undefined)
-    setKeep(true)
-    setPage(0)
+  close,
+  apply,
+}: {
+  rows: Plan[]
+  choices: Choices
+  close: () => void
+  apply: (c: Choices) => void
+}) {
+  const { t } = useText()
+  const candidates = bulkCandidates(rows)
+  const [actions, set] = useState<Bulk>({ keep: true, verify: false, progress: false })
+  const names = {
+    keep: t('保留有冲突的 Bangumi 评分和状态', 'Keep conflicting Bangumi ratings and status'),
+    progress: t('略过不确定的观看进度', 'Omit uncertain progress'),
+    verify: t('确认单一可能匹配', 'Accept single probable matches'),
   }
-  const filtered = useMemo(() => {
-    const key = query.trim().toLowerCase()
-    const result = rows.filter(
-      ({ category: c, match: m }) =>
-        (!category || category === c) &&
-        (!kind || kind === m.kind) &&
-        (!key ||
-          [m.anime.title, m.anime.id, m.subject?.name, m.subject?.name_cn, m.subject?.id]
-            .join(' ')
-            .toLowerCase()
-            .includes(key)),
-    )
-    if (sort)
-      result.sort((a, b) =>
-        sort === 'title'
-          ? a.match.anime.title.localeCompare(b.match.anime.title)
-          : sort === 'score'
-            ? b.match.anime.rate - a.match.anime.rate
-            : a.category.localeCompare(b.category),
-      )
-    return result
-  }, [rows, category, kind, query, sort])
-  // Keep the active editor mounted at its position even when its plan changes category.
-  // Bulk actions always use the actual filter results, excluding any pinned exception.
-  const displayed = useMemo(() => {
-    if (!expand) return filtered
-    const active = rows.find((r) => r.match.anime.id === expand.id)
-    if (!active) return filtered
-    const next = filtered.filter((r) => r !== active)
-    next.splice(expand.position, 0, active)
-    return next
-  }, [expand, filtered, rows])
-  const pages = Math.max(1, Math.ceil(displayed.length / pageSize)),
-    current = Math.min(page, pages - 1)
-  const candidates = bulkCandidates(filtered, exclude)
-  const probable = candidates.filter(
-    (p) => p.conflicts.includes('verifyMatch') && !choices[p.match.anime.id]?.accept,
-  ).length
-  const pendingEpisodes = filtered
-    .filter((p) => needsEpisodes(p.issues) && !exclude.has(p.match.anime.id))
-    .map((p) => p.match.anime.id)
-  const omit = candidates.filter((p) => needsEpisodes(p.issues)).length
-  const fields = candidates.some((p) => p.conflicts.some((c) => c !== 'verifyMatch'))
-  function approve() {
-    const after = approveBatch(candidates, choices, keep)
-    setBatch({ before: choices, after, count: candidates.length })
-    setChoices(after)
-    setKeep(true)
+  const counts = {
+    keep: candidates.filter((p) => p.conflicts.some((c) => c === 'rating' || c === 'status')).length,
+    progress: candidates.filter((p) => needsEpisodes(p.issues)).length,
+    verify: candidates.filter((p) => p.conflicts.includes('verifyMatch')).length,
   }
-  function planLabel(p: Plan) {
-    if (p.issues.includes('episodeLoad')) return t('章节读取失败', 'Load failed')
-    if (p.category === 'Unmatched') return t('待匹配', 'Find match')
-    if (p.category !== 'Conflict') return label(p.category) + (p.issues.length ? ' !' : '')
-    if (p.issues.includes('collision')) return t('重复目标', 'Duplicate')
-    if (!p.match.subject) return t('选择条目', 'Pick match')
-    if (needsEpisodes(p.issues)) return t('核对进度', 'Check episodes')
-    if (p.conflicts.includes('verifyMatch')) return t('核对匹配', 'Check match')
-    if (p.conflicts.length === 1 && p.conflicts[0] === 'rating') return t('评分冲突', 'Rating conflict')
-    return t('字段冲突', 'Field conflict')
-  }
-  const ready = filtered.filter((p) => p.ready)
-  const active = episodeQueue.length ? rows.find((p) => p.match.anime.id === episodeQueue[0]) : undefined
-  function openEpisodes(id: number) {
-    // Keep a stable queue even when resolving a conflict removes a row from the filter.
-    setEpisodeQueue([id, ...pendingEpisodes.filter((other) => other !== id)])
-  }
-  function canPick(match: Match, before: boolean) {
-    return (
-      options.progress &&
-      match.anime.watched > 0 &&
-      (before ? options.strategy !== 'skip' : options.status)
-    )
-  }
-  function pickAfterRemap(id: number) {
-    if (
-      !editing ||
-      !canPick(
-        editing,
-        existing.some((c) => c.subject_id === id),
-      )
-    )
-      return false
-    return !rows.some(
-      (p) => p.match !== editing && p.match.subject?.id === id && !choices[p.match.anime.id]?.skip,
-    )
-  }
-  const all = !!ready.length && ready.every((p) => !exclude.has(p.match.anime.id))
-  const hidden = count - ready.filter((p) => !exclude.has(p.match.anime.id)).length
-  function select(ids: number[], checked: boolean) {
-    const next = new Set(exclude)
-    for (const id of ids)
-      if (checked) next.delete(id)
-      else next.add(id)
-    setExclude(next)
-  }
+  const next = approveBatch(candidates, choices, actions)
+  const affected = candidates.filter(
+    (p) => JSON.stringify(next[malId(p)]) !== JSON.stringify(choices[malId(p)] ?? {}),
+  )
   return (
-    <>
-      <div className="review-heading row justify-between flex-wrap mb-5">
-        <h1>{t('核对同步计划', 'Review changes')}</h1>
-        <Button size="sm" variant="outline" onClick={() => download('bangumi-snapshot.json', existing)}>
-          <Download />
-          {t('导出原收藏快照', 'Export original snapshot')}
-        </Button>
-      </div>
-      <details className="card compact review-options">
-        <summary>
-          <SlidersHorizontal size={16} />
-          <strong>
-            {options.strategy === 'merge'
-              ? t('安全合并', 'Merge safely')
-              : options.strategy === 'skip'
-                ? t('跳过已有', 'Skip existing')
-                : t('覆盖所选字段', 'Overwrite selected fields')}
-          </strong>
-          <span className="muted">
-            {syncFields
-              .filter((k) => options[k])
-              .map(label)
-              .join(' · ') || t('未选择字段', 'No fields selected')}
-          </span>
-          <span className="row blue ml-auto">
-            {t('调整', 'Edit')} <ChevronDown size={15} />
-          </span>
-        </summary>
-        <div className="row flex-wrap gap-4 mt-4">
-          <label>
-            {t('同步策略', 'Strategy')}
-            <select
-              value={options.strategy}
-              onChange={(e) => change({ ...options, strategy: e.target.value as Options['strategy'] })}
-            >
-              <option value="merge">{t('安全合并', 'Merge safely')}</option>
-              <option value="skip">{t('跳过已有', 'Skip existing')}</option>
-              <option value="overwrite">{t('覆盖所选字段', 'Overwrite selected fields')}</option>
-            </select>
-          </label>
-          {syncFields.map((k) => (
-            <label key={k}>
-              <input
-                type="checkbox"
-                checked={options[k]}
-                onChange={(e) => change({ ...options, [k]: e.target.checked })}
-              />
-              {label(k)}
-            </label>
-          ))}
-        </div>
-        <p className="muted text-xs mt-3">
-          {options.strategy === 'overwrite'
-            ? t(
-                '回退状态、替换已有标签及短评需逐条确认。',
-                'Status regressions and replacing existing tags or comments require individual approval.',
-              )
-            : t(
-                '保留已有短评、额外进度、已完成状态和隐私设置。',
-                'Keeps existing comments, additional progress, completed status and privacy.',
-              )}{' '}
-          {!options.status ? t('未选择状态时不新增收藏。', 'New entries require Status.') : ''}{' '}
-        </p>
-        <p className="muted text-xs">
-          {t(
-            '不迁移观看日期、重看记录、优先级和存储信息。标签与短评可选。',
-            'Dates, rewatches, priority and storage are excluded. Tags and comments are optional.',
-          )}
-        </p>
-      </details>
-      <div className="review-filters row flex-wrap my-4 gap-1">
-        {['', ...categories].map((c) => (
-          <Button
-            key={c}
-            size="sm"
-            aria-pressed={category === c}
-            variant={category === c ? 'default' : 'ghost'}
-            onClick={() => {
-              setCategory(c)
-              resetPage()
-            }}
-          >
-            {c ? label(c) : t('全部', 'All')}
-            <span>{c ? rows.filter((r) => r.category === c).length : rows.length}</span>
-          </Button>
-        ))}
-      </div>
-      <section className="card table-card">
-        <div className="tools row flex-wrap">
-          <label className="grow">
-            <Search size={17} />
-            <input
-              type="search"
-              aria-label={t('筛选列表中的标题或 ID', 'Filter list by title or ID')}
-              className="grow min-w-0"
-              placeholder={t('筛选列表中的标题或 ID', 'Filter list by title or ID')}
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value)
-                resetPage()
-              }}
-            />
-          </label>
-          <select
-            aria-label={t('匹配筛选', 'Match filter')}
-            value={kind}
-            onChange={(e) => {
-              setKind(e.target.value)
-              resetPage()
-            }}
-          >
-            <option value="">{t('全部匹配类型', 'All matches')}</option>
-            {kinds.map((k) => (
-              <option key={k} value={k}>
-                {label(k)} ({rows.filter((p) => p.match.kind === k).length})
-              </option>
-            ))}
-          </select>
-          <select
-            aria-label={t('排序', 'Sort')}
-            value={sort}
-            onChange={(e) => {
-              setSort(e.target.value)
-              resetPage()
-            }}
-          >
-            <option value="">{t('原始顺序', 'File order')}</option>
-            <option value="title">{t('按标题', 'Title')}</option>
-            <option value="score">{t('评分从高到低', 'Highest score')}</option>
-            <option value="category">{t('按改动', 'Change')}</option>
-          </select>
-        </div>
-        {(pendingEpisodes.length > 0 || candidates.length > 0) && (
-          <div className="tools batch row flex-wrap">
-            {pendingEpisodes.length > 0 && (
-              <Button
-                size="sm"
-                variant="outline"
-                className="episode-queue"
-                onClick={() => setEpisodeQueue(pendingEpisodes)}
-              >
-                <ListChecks />
-                {t('连续选集', 'Review episodes')} ({pendingEpisodes.length})
-              </Button>
-            )}
-            {candidates.length > 0 && (
-              <>
-                <Button size="sm" variant="outline" onClick={approve}>
-                  {t('批量确认', 'Approve matched')} ({candidates.length})
-                </Button>
-                {fields && (
-                  <select
-                    aria-label={t('评分和状态冲突', 'Rating and status conflicts')}
-                    value={keep ? 'keep' : 'replace'}
-                    onChange={(e) => setKeep(e.target.value === 'keep')}
-                  >
-                    <option value="keep">
-                      {t('冲突时保留 Bangumi 评分和状态', 'Keep Bangumi ratings & status')}
-                    </option>
-                    <option value="replace">
-                      {t('冲突时采用 MAL 评分和状态', 'Use MAL ratings & status')}
-                    </option>
-                  </select>
-                )}
-                <p className="muted text-xs">
-                  {t(
-                    '作用于筛选结果的所有页，暂不写入。',
-                    'Applies across filtered pages. No writes yet.',
-                  )}
-                  {probable > 0 &&
-                    t(` 含 ${probable} 条可能匹配。`, ` Includes ${probable} probable matches.`)}
-                  {omit > 0 &&
-                    t(
-                      ` 跳过 ${omit} 条无法对齐的观看进度。`,
-                      ` Skips uncertain progress on ${omit} entries.`,
-                    )}
-                </p>
-              </>
-            )}
-          </div>
-        )}
-        {batch?.after === choices && (
-          <div className="tools batch row flex-wrap" role="status">
-            {t(
-              `已一键确认 ${batch.count} 条，尚未写入。`,
-              `Approved ${batch.count} entries. No writes yet.`,
-            )}
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setChoices(batch.before)
-                setBatch(undefined)
-              }}
-            >
-              {t('撤销批量确认', 'Undo batch approval')}
-            </Button>
-          </div>
-        )}
-        <div className="gridrow head">
+    <Dialog title={t('批量处理筛选结果', 'Resolve filtered titles')} close={close}>
+      {(Object.keys(actions) as (keyof Bulk)[]).map((k) => (
+        <label key={k}>
+          {names[k]} ({counts[k]})
           <input
             type="checkbox"
-            aria-label={t('全选筛选结果', 'Select all filtered')}
-            checked={all}
-            disabled={!ready.length}
-            onChange={(e) =>
-              select(
-                ready.map((r) => r.match.anime.id),
-                e.target.checked,
-              )
-            }
+            disabled={!counts[k]}
+            checked={actions[k] && !!counts[k]}
+            onChange={() => set({ ...actions, [k]: !actions[k] })}
           />
-          <span>MyAnimeList</span>
-          <span>Bangumi</span>
-          <span>{t('计划与差异', 'Plan & changes')}</span>
-          <span>{t('操作', 'Actions')}</span>
-        </div>
-        {!displayed.length && (
-          <p className="p-6 text-center muted">{t('没有符合条件的条目', 'No matching entries')}</p>
+        </label>
+      ))}
+      <p className="muted my-4">
+        {t(
+          '覆盖所有分页，排除重复、多候选与破坏性替换。',
+          'All pages. Excludes duplicate, ambiguous and destructive changes.',
         )}
-        {displayed.slice(current * pageSize, (current + 1) * pageSize).map((p, i) => {
-          const { anime: a, subject: s, kind: k } = p.match
-          const expanded = expand?.id === a.id
-          const episodeLabel = p.match.episodeError
-            ? t('重试章节', 'Retry episodes')
-            : t('选集', 'Episodes')
-          const matchLabel = s ? t('改配', 'Remap') : t('搜索匹配', 'Find match')
-          const showEpisodes =
-            s &&
-            canPick(p.match, !!p.before) &&
-            !choices[a.id]?.skip &&
-            !p.issues.includes('collision') &&
-            (p.match.episodeError || p.match.episodes?.some((e) => e.episode.type === 0))
-          const toggle = () =>
-            setEditor(expanded ? undefined : { id: a.id, position: current * pageSize + i })
-          return (
-            <div className="review-item" key={a.id}>
-              <div className="gridrow">
-                <input
-                  type="checkbox"
-                  aria-label={a.title}
-                  disabled={!p.ready}
-                  checked={p.ready && !exclude.has(a.id)}
-                  onChange={(e) => select([a.id], e.target.checked)}
-                />
-                <button className="contents group" aria-expanded={expanded} onClick={toggle}>
-                  <span className="cell">
-                    <strong className="group-hover:underline">{a.title}</strong>
-                    <small>
-                      {label(a.type)} · {a.rate || '—'} ★ · {a.watched}/{a.total || '?'} {t('集', 'eps')}
-                    </small>
-                  </span>
-                  <span className="cell">
-                    <strong>{s ? title(s) : label(k)}</strong>
-                    <small>
-                      {p.before
-                        ? [
-                            label(p.before.type),
-                            (p.before.rate || '—') + ' ★',
-                            p.before.ep_status + ' ' + t('集', 'eps'),
-                          ].join(' · ')
-                        : s
-                          ? t('暂无收藏', 'No collection')
-                          : t(
-                              `${p.match.candidates.length} 个候选`,
-                              `${p.match.candidates.length} candidates`,
-                            )}
-                    </small>
-                  </span>
-                </button>
-                <div className="review-controls">
-                  <button
-                    className="plan-cell"
-                    aria-expanded={expanded}
-                    onClick={toggle}
-                    aria-label={t('查看差异', 'Compare') + ' · ' + a.title + ' · ' + planLabel(p)}
-                  >
-                    <span className={'pill ' + p.category}>
-                      {planLabel(p)}
-                      <ChevronDown size={13} />
-                    </span>
-                    <small>{s ? label(k) : t('查看详情', 'Details')}</small>
-                  </button>
-                  <div className="review-actions">
-                    {showEpisodes && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className={needsEpisodes(p.issues) ? 'needs-pick' : ''}
-                        aria-label={episodeLabel + ' · ' + a.title}
-                        onClick={() => openEpisodes(a.id)}
-                      >
-                        <ListChecks />
-                        {episodeLabel}
-                        {!!p.episodeIds.length && <span>+{p.episodeIds.length}</span>}
-                      </Button>
-                    )}
-                    <Button
-                      variant={s ? 'ghost' : 'outline'}
-                      size="sm"
-                      aria-label={matchLabel + ' · ' + a.title}
-                      onClick={() => setEditing(p.match)}
-                    >
-                      <Search />
-                      {matchLabel}
-                    </Button>
-                  </div>
-                </div>
-              </div>
-              {expanded && (
-                <Details
-                  key={s?.id}
-                  plan={p}
-                  decision={choices[a.id] ?? {}}
-                  decide={(d) => setChoices({ ...choices, [a.id]: d })}
-                />
+      </p>
+      <Scope rows={affected} />
+      <Button disabled={!affected.length} onClick={() => apply(next)}>
+        {t('应用到', 'Apply to')} {affected.length}
+      </Button>
+    </Dialog>
+  )
+}
+export function Review(data: Props) {
+  const { session, rows, options, choices, exclude, count, edit, preview } = data
+  const { t, label } = useText()
+  const groups = [
+    rows.filter(pending),
+    rows.filter((p) => p.ready),
+    rows.filter((p) => !p.ready && !pending(p)),
+    rows,
+  ]
+  const names = [
+    t('待核对', 'Review'),
+    t('准备写入', 'Ready'),
+    t('无需改动', 'Unchanged'),
+    t('全部', 'All'),
+  ]
+  const [view, setView] = useState(() => groups.findIndex((g) => g.length > 0))
+  const [q, query] = useState('')
+  const [filter, selectFilter] = useState('')
+  const [page, setPage] = useState(0)
+  const [id, focus] = useState<number>()
+  const [detail, show] = useState(false)
+  const [history, track] = useState<number[]>([])
+  const [undo, saveUndo] = useState<Edits>()
+  const [modal, open] = useState<'settings' | 'bulk' | 'page' | 'all'>()
+  const [select, choose] = useState(true)
+  const list = useRef<HTMLDivElement>(null)
+  const pane = useRef<HTMLElement>(null)
+  const [dirty, setDirty] = useState(false)
+  const [revision, bump] = useState(0)
+  const reasons: Record<string, string> = {
+    verifyMatch: t('确认作品', 'Identity'),
+    fields: t('评分与状态等', 'Fields'),
+    progress: label('progress'),
+    collision: t('重复目标', 'Duplicates'),
+    failed: t('读取错误', 'Read error'),
+  }
+  const filters =
+    view === 0
+      ? Object.keys(reasons)
+      : view === 3
+        ? ['Exact', 'Manual', 'Probable', 'Ambiguous', 'Unmatched', 'New', 'Update', 'Skipped', 'done']
+        : []
+  const search = q.trim().toLowerCase()
+  const filtered = groups[view].filter((p) => {
+    const { anime, subject, kind } = p.match
+    return (
+      (!filter ||
+        (view === 0 ? causes(p).includes(filter) : [kind, p.category, p.reason].includes(filter))) &&
+      (!search ||
+        [anime.title, anime.id, subject?.name, subject?.name_cn, subject?.id].some(
+          (v) => v && String(v).toLowerCase().includes(search),
+        ))
+    )
+  })
+  const pages = Math.max(1, Math.ceil(filtered.length / pageSize))
+  const pinnedIndex = filtered.findIndex((p) => malId(p) === id)
+  const current = pinnedIndex >= 0 ? Math.floor(pinnedIndex / pageSize) : Math.min(page, pages - 1)
+  const visible = filtered.slice(current * pageSize, (current + 1) * pageSize)
+  const active = rows.find((p) => malId(p) === id) ?? visible[0]
+  const index = active ? filtered.indexOf(active) : -1
+  const hidden = count - filtered.filter((p) => p.ready && !exclude.has(malId(p))).length
+  const scope = modal === 'page' ? visible : filtered
+  function reset() {
+    focus(undefined)
+    track([])
+    setPage(0)
+    show(false)
+  }
+  function go(target?: number) {
+    focus(target)
+    const position = filtered.findIndex((p) => malId(p) === target)
+    if (position >= 0) setPage(Math.floor(position / pageSize))
+    if (target === undefined) show(false)
+  }
+  function next() {
+    if (!active) return
+    const following =
+      index >= 0
+        ? (filtered[index + 1] ?? filtered.find((p) => p !== active))
+        : (rows.slice(rows.indexOf(active) + 1).find((p) => filtered.includes(p)) ?? filtered[0])
+    track([...history, malId(active)])
+    if (!following) bump((n) => n + 1)
+    go(following && malId(following))
+  }
+  function prev() {
+    const prior = history.at(-1) ?? (index > 0 ? malId(filtered[index - 1]) : undefined)
+    if (prior !== undefined) {
+      go(prior)
+      track(history.slice(0, -1))
+    }
+  }
+  function decide(d: Decision, advance = false, match?: Match) {
+    const key = malId(active)
+    if (advance) next()
+    else focus(key)
+    if (advance || (match && active.match.subject?.id !== match.subject?.id)) bump((n) => n + 1)
+    saveUndo(undefined)
+    edit({ choices: { ...choices, [key]: d } }, undefined, match)
+  }
+  function toggle(targets: Plan[], on: boolean, bulk = false) {
+    const updated = new Set(exclude)
+    targets.forEach((p) => {
+      if (on) updated.delete(malId(p))
+      else updated.add(malId(p))
+    })
+    saveUndo(bulk ? { choices, exclude } : undefined)
+    edit({ exclude: updated })
+    open(undefined)
+  }
+  function back() {
+    if (dirty) bump((n) => n + 1)
+    show(false)
+    requestAnimationFrame(() =>
+      list.current
+        ?.querySelector<HTMLButtonElement>('[aria-current="true"]')
+        ?.focus({ preventScroll: true }),
+    )
+  }
+  const activeId = active && malId(active)
+  useEffect(() => {
+    if (detail) pane.current?.focus({ preventScroll: true })
+    if (window.matchMedia('(min-width:901px)').matches) {
+      const selected = list.current?.querySelector<HTMLElement>('[aria-current=true]')
+      if (selected && list.current) {
+        const offset = selected.getBoundingClientRect().top - list.current.getBoundingClientRect().top
+        if (offset < 0 || offset + selected.offsetHeight > list.current.clientHeight)
+          list.current.scrollTop += offset
+      }
+    }
+    if (pane.current) pane.current.scrollTop = 0
+  }, [activeId, detail])
+  useEffect(() => {
+    if (list.current) list.current.scrollTop = 0
+  }, [current, q, filter, view])
+  useEffect(() => {
+    function handle(e: KeyboardEvent) {
+      if (
+        modal ||
+        document.querySelector('dialog[open]') ||
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLSelectElement ||
+        e.altKey ||
+        e.metaKey ||
+        e.ctrlKey
+      )
+        return
+      if (e.key === 'Escape' && detail) back()
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault()
+        if (e.key === 'ArrowRight') next()
+        else prev()
+      }
+    }
+    window.addEventListener('keydown', handle)
+    return () => window.removeEventListener('keydown', handle)
+  })
+  function brief(p: Plan) {
+    if (p.reason) return label(p.reason)
+    if (!pending(p)) return label(p.category)
+    return [
+      ...p.conflicts.map(label),
+      ...causes(p)
+        .filter((s) => s !== 'fields' && s !== 'verifyMatch')
+        .map((s) => reasons[s]),
+      !p.match.subject && label(p.match.kind),
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  }
+  const close = () => open(undefined)
+  return (
+    <div className={'review stack' + (detail && active ? ' reading' : '')}>
+      <div className="row spread">
+        <div className="row">
+          <img src="./guide.webp" alt="" className="avatar" />
+          <div>
+            <h1>{t('核对迁移内容', 'Review changes')}</h1>
+            <p className="muted" role="status">
+              {groups[1].length} {names[1]} · {groups[0].length} {names[0]}
+            </p>
+          </div>
+        </div>
+        <Button variant="outline" onClick={() => open('settings')}>
+          <SlidersHorizontal />
+          {t('调整迁移设置', 'Migration settings')}
+        </Button>
+      </div>
+      {groups[2].length === rows.length && (
+        <p role="status" className="notice">
+          {t(
+            '本次没有可写入的改动，可查看每部作品的原因或调整迁移设置。',
+            'No changes to write. Inspect each title or adjust migration settings.',
+          )}
+        </p>
+      )}
+      <div className="tabs">
+        {groups.map((g, i) => (
+          <button
+            key={i}
+            aria-pressed={view === i}
+            onClick={() => {
+              reset()
+              setView(i)
+              selectFilter('')
+            }}
+          >
+            {names[i]} <b>{g.length}</b>
+          </button>
+        ))}
+      </div>
+      <div className="row spread">
+        <small>
+          {label(options.strategy)} ·{' '}
+          {[...Object.values(fieldNames), 'progress' as const]
+            .filter((k) => options[k])
+            .map(label)
+            .join('、')}
+        </small>
+        {undo && (
+          <Button
+            variant="outline"
+            onClick={() => {
+              edit(undo)
+              saveUndo(undefined)
+              reset()
+            }}
+          >
+            <Undo2 />
+            {t('撤销批量操作', 'Undo bulk action')}
+          </Button>
+        )}
+      </div>
+      <div className="workspace">
+        <section className="queue stack">
+          <input
+            type="search"
+            placeholder={t('搜索作品或 ID', 'Search titles or IDs')}
+            aria-label={t('搜索作品或 ID', 'Search titles or IDs')}
+            value={q}
+            onChange={(e) => {
+              query(e.target.value)
+              reset()
+            }}
+          />
+          {!!filters.length && (
+            <div className="row spread">
+              <select
+                aria-label={t('筛选', 'Filter')}
+                value={filter}
+                onChange={(e) => {
+                  selectFilter(e.target.value)
+                  reset()
+                }}
+              >
+                <option value="">
+                  {view === 0 ? t('全部疑问', 'All issues') : t('全部类型', 'All types')}
+                </option>
+                {filters.map((k) => (
+                  <option key={k} value={k}>
+                    {view === 0
+                      ? reasons[k] + ' ' + groups[0].filter((p) => causes(p).includes(k)).length
+                      : label(k)}
+                  </option>
+                ))}
+              </select>
+              {view === 0 && (
+                <Button variant="outline" disabled={!filtered.length} onClick={() => open('bulk')}>
+                  {t('批量处理', 'Bulk review')}
+                </Button>
               )}
             </div>
-          )
-        })}
-        <div className="row tools justify-between">
-          <span>
-            {filtered.length} {t('条记录', 'entries')}
-            {displayed.length > filtered.length && t(' · 另有 1 条编辑中', ' · 1 additional entry open')}
-          </span>
-          <span className="row">
+          )}
+          {view === 1 && (
+            <div className="actions">
+              {(['page', 'all'] as const).map((key) => (
+                <Button
+                  key={key}
+                  size="sm"
+                  variant="outline"
+                  disabled={!filtered.length}
+                  onClick={() => {
+                    open(key)
+                    choose(true)
+                  }}
+                >
+                  {key === 'page'
+                    ? t('选择本页', 'Select page')
+                    : t('选择全部筛选结果', 'Select filtered')}{' '}
+                  {key === 'page' ? visible.length : filtered.length}
+                </Button>
+              ))}
+            </div>
+          )}
+          <div className="titles" ref={list}>
+            {!visible.length && (
+              <p className="muted">{t('当前筛选下没有作品。', 'No titles in this view.')}</p>
+            )}
+            {visible.map((p) => (
+              <div key={malId(p)} className="row">
+                {view === 1 && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      aria-label={p.match.anime.title}
+                      checked={!exclude.has(malId(p))}
+                      onChange={(e) => toggle([p], e.target.checked)}
+                    />
+                  </label>
+                )}
+                <button
+                  aria-current={active === p}
+                  onClick={() => {
+                    focus(malId(p))
+                    track([])
+                    show(true)
+                  }}
+                >
+                  <b>{p.match.anime.title}</b>
+                  <small className={pending(p) ? 'warning' : ''}>{brief(p)}</small>
+                </button>
+              </div>
+            ))}
+          </div>
+          <div className="row spread">
             <Button
-              size="icon"
               variant="ghost"
-              aria-label={t('上一页', 'Previous')}
+              aria-label={t('上一页', 'Previous page')}
               disabled={!current}
               onClick={() => {
-                setEditor(undefined)
+                reset()
                 setPage(current - 1)
               }}
             >
@@ -748,71 +492,128 @@ export function Review({
             </Button>
             {current + 1} / {pages}
             <Button
-              size="icon"
+              aria-label={t('下一页', 'Next page')}
               variant="ghost"
-              aria-label={t('下一页', 'Next')}
-              disabled={current + 1 === pages}
+              disabled={current >= pages - 1}
               onClick={() => {
-                setEditor(undefined)
+                reset()
                 setPage(current + 1)
               }}
             >
               <ChevronRight />
             </Button>
-          </span>
-        </div>
-      </section>
-      <div className="card compact row justify-between mt-4 sync-bar">
-        <span>
-          {t('已选择', 'Selected')} <strong>{count}</strong> / {rows.length}
-          {hidden > 0 && (
-            <small className="block muted">
-              {t(`含筛选外 ${hidden} 条`, `${hidden} outside filter`)}
+          </div>
+        </section>
+        <article className="stack pane" ref={pane} tabIndex={-1}>
+          {active ? (
+            <>
+              <div className="row spread navigator">
+                <Button variant="ghost" className="mobile" onClick={back}>
+                  <ArrowLeft />
+                  {t('列表', 'List')}
+                </Button>
+                <Button variant="ghost" disabled={!history.length && index <= 0} onClick={prev}>
+                  ← {t('上一部', 'Previous')}
+                </Button>
+                <Button variant="ghost" disabled={filtered.length < 2 && index >= 0} onClick={next}>
+                  {t('下一部', 'Next')} →
+                </Button>
+              </div>
+              <Detail
+                key={[activeId, active.match.subject?.id, revision].join('-')}
+                setDirty={setDirty}
+                count={count}
+                plan={active}
+                session={session}
+                options={options}
+                decision={choices[malId(active)] ?? {}}
+                decide={decide}
+                next={next}
+                related={rows.filter(
+                  (p) =>
+                    p !== active &&
+                    p.match.subject?.id === active.match.subject?.id &&
+                    !choices[malId(p)]?.skip,
+                )}
+              />
+            </>
+          ) : (
+            <p>{t('请切换视图或修改筛选条件。', 'Switch views or change the filter.')}</p>
+          )}
+        </article>
+      </div>
+      <div className="dock">
+        <div>
+          <b>
+            {t('已选', 'Selected')} {count}
+          </b>
+          <small>
+            {' '}
+            · {t('筛选外已选', 'Outside filter')} {hidden}
+          </small>
+          {dirty && (
+            <small className="block warning">
+              {t('当前作品有未保存的选择', 'Unsaved choices on this title')}
             </small>
           )}
-        </span>
-        <Button disabled={!count} onClick={confirm}>
-          {t('确认同步', 'Review sync')}
+          {!count && (
+            <small className="block">
+              {t('请先解决疑问或选择准备写入的作品', 'Resolve issues or select ready titles first.')}
+            </small>
+          )}
+        </div>
+        <Button disabled={!count || dirty} onClick={preview}>
+          {t('预览写入内容', 'Preview writes')}
           <ArrowRight />
         </Button>
       </div>
-      {editing && (
-        <MapDialog
-          match={editing}
-          pickEpisodes={pickAfterRemap}
-          api={api}
-          index={index}
-          close={() => setEditing(undefined)}
-          apply={(m, saved) => {
-            replace(m, saved)
-            // A remap can move a new conflict outside the current filter.
-            if (expand?.id !== m.anime.id)
-              setEditor({
-                id: m.anime.id,
-                position: displayed.findIndex((p) => p.match.anime.id === m.anime.id),
-                onlyOnConflict: true,
-              })
-            setEditing(undefined)
-            if (m.kind === 'Manual' && m.subject && pickAfterRemap(m.subject.id))
-              openEpisodes(m.anime.id)
+      {modal === 'settings' && (
+        <OptionsDialog
+          data={data}
+          close={close}
+          apply={(o, c) => {
+            saveUndo(undefined)
+            edit({ choices: c }, o)
+            reset()
+            bump((n) => n + 1)
+            close()
           }}
         />
       )}
-      {active && (
-        <EpisodeDialog
-          key={active.match.anime.id}
-          plan={active}
-          api={api}
-          refresh={refreshEpisodes}
-          close={() => setEpisodeQueue([])}
-          hasNext={episodeQueue.length > 1}
-          save={(episodes, advance) => {
-            const id = active.match.anime.id
-            setChoices({ ...choices, [id]: { ...choices[id], episodes } })
-            setEpisodeQueue(advance ? episodeQueue.slice(1) : [])
+      {modal === 'bulk' && (
+        <BulkDialog
+          rows={filtered}
+          choices={choices}
+          close={close}
+          apply={(c) => {
+            saveUndo({ choices, exclude })
+            edit({ choices: c })
+            reset()
+            bump((n) => n + 1)
+            close()
           }}
         />
       )}
-    </>
+      {(modal === 'page' || modal === 'all') && (
+        <Dialog
+          title={
+            modal === 'page' ? t('本页作品', 'This page') : t('全部筛选结果', 'All filtered titles')
+          }
+          close={close}
+        >
+          <label>
+            {t('操作', 'Action')}
+            <select value={Number(select)} onChange={() => choose(!select)}>
+              <option value="1">{t('选择', 'Select')}</option>
+              <option value="0">{t('取消选择', 'Deselect')}</option>
+            </select>
+          </label>
+          <Scope rows={scope} />
+          <Button onClick={() => toggle(scope, select, true)}>
+            {t('应用', 'Apply')} · {scope.filter((p) => exclude.has(malId(p)) === select).length}
+          </Button>
+        </Dialog>
+      )}
+    </div>
   )
 }

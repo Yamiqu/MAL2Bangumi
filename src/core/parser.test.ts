@@ -60,3 +60,9 @@ describe('MAL export', () => {
     await expect(readFile(zip('a'.repeat(21 * 1024 * 1024)))).rejects.toThrow('tooBig')
   })
 })
+
+it('imports 15,000 records and enforces the row limit', () => {
+  const rows = Array.from({ length: 15000 }, (_, i) => row('Completed', '', i + 1)).join('')
+  expect(parseXml(wrap(rows)).anime).toHaveLength(15000)
+  expect(() => parseXml(wrap(rows + row()))).toThrow('tooBig')
+}, 20000)

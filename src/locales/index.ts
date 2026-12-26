@@ -13,6 +13,13 @@ export function useText() {
   return { lang, t, label }
 }
 const messages: Record<string, [string, string]> = {
+  done: ['本次会话已完成', 'Completed this session'],
+  excluded: ['已选择不迁移', 'Excluded by you'],
+  skip: ['跳过已有收藏', 'Skip existing'],
+  merge: ['安全合并', 'Safe merge'],
+  overwrite: ['覆盖所选字段', 'Overwrite chosen fields'],
+  noStatus: ['新增收藏需开启状态同步', 'Enable status to add titles'],
+  kept: ['已保留 Bangumi 数据', 'Kept Bangumi values'],
   1: ['想看', 'Plan to watch'],
   2: ['看过', 'Completed'],
   3: ['在看', 'Watching'],
@@ -79,7 +86,7 @@ const messages: Record<string, [string, string]> = {
   badGzip: ['解压失败，请检查文件是否损坏', 'Could not read the compressed XML. Check your file'],
   noGzip: ['浏览器不支持解压，请先解压为 XML', 'Extract your XML before importing in this browser'],
   manga: ['仅支持动画，请重新导出 Anime List', 'Only anime is supported. Export your Anime List'],
-  empty: ['未找到有效的 MAL 动画记录', 'No valid MAL anime entries found'],
+  empty: ['没有有效记录，请重新导出含动画的 Anime List', 'Export a nonempty Anime List from MAL'],
   mapping: ['本地映射表加载失败，请刷新重试', 'Could not load the mapping file. Reload to retry'],
   400: ['请求被拒绝，请检查字段格式', 'Invalid request. Check the fields'],
   401: ['令牌无效或已过期，请重新连接', 'Invalid or expired token. Reconnect to continue'],
@@ -91,7 +98,7 @@ const messages: Record<string, [string, string]> = {
   timeout: ['请求超时，请重试', 'Request timed out. Try again'],
   interrupted: ['请求中断，重试时将重新核对', 'Interrupted. Retry to reconcile'],
   schema: ['接口数据异常或不完整，请重新加载', 'Unexpected or incomplete API data. Reload and retry'],
-  stale: ['收藏已变化，请重新连接后核对', 'Collection changed. Reconnect and review again'],
+  stale: ['收藏已变化，请重新核对', 'Collection changed. Review again'],
   storage: [
     '无法保存浏览器设置，本次修改仅在当前页面生效',
     'Browser storage unavailable. Changes apply to this session only',

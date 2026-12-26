@@ -1,4 +1,4 @@
-import { ApiError, message, type Bangumi } from '../api/bangumi'
+import { ApiError, message, type Service } from '../api/bangumi'
 import type { Anime, Subject, Match } from '../types'
 
 export type Pair = [number, number, string?, number?]
@@ -78,7 +78,7 @@ function inconsistent(a: Anime, s: Subject, year?: number) {
 }
 
 // Subject identity is still useful when only the episode service is unavailable.
-async function withEpisodes(api: Bangumi, match: Match, signal: AbortSignal): Promise<Match> {
+async function withEpisodes(api: Service, match: Match, signal: AbortSignal): Promise<Match> {
   if (!match.subject || !match.anime.watched) return match
   try {
     const episodes = await api.episodes(match.subject.id, signal)
@@ -91,7 +91,7 @@ async function withEpisodes(api: Bangumi, match: Match, signal: AbortSignal): Pr
 }
 
 export async function manual(
-  api: Bangumi,
+  api: Service,
   anime: Anime,
   subject: Subject,
   signal: AbortSignal,
@@ -110,7 +110,7 @@ export async function manual(
 }
 
 export async function matchOne(
-  api: Bangumi,
+  api: Service,
   anime: Anime,
   index: Index,
   custom: number | undefined,
@@ -181,6 +181,8 @@ export async function matchOne(
         ...base,
         kind,
         subject,
+        year,
+        paired: pairs.map((p) => p[1]),
         inconsistent: !!subject && inconsistent(anime, subject, year),
       },
       signal,

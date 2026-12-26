@@ -62,7 +62,15 @@ interface Page<T> {
   limit: number
 }
 
+export type Service = Pick<
+  Bangumi,
+  'me' | 'collection' | 'collections' | 'subject' | 'search' | 'episodes' | 'save' | 'watch'
+>
+
 export class Bangumi {
+  get limitedUntil() {
+    return this.#backoff
+  }
   #token: string
   #limit
   #next = 0

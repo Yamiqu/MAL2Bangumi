@@ -1,4 +1,4 @@
-import type { Collection, Decision, Issue, Match, Options, Patch, Plan } from '../types'
+import type { Collection, Decision, Issue, Match, Options, Patch, Plan, Choices, Field } from '../types'
 
 export const defaults: Options = {
   strategy: 'merge',
@@ -86,33 +86,36 @@ export function diff(
     before,
     category: 'Skipped',
     patch,
+    proposed: {},
     episodeIds: [],
     issues,
     conflicts,
     ready: false,
   }
-  if (decision.skip) return plan
+  if (decision.skip) return { ...plan, reason: 'excluded' }
   if (!subject || match.kind === 'Unmatched' || match.kind === 'Ambiguous') {
     plan.category = match.kind === 'Ambiguous' ? 'Conflict' : 'Unmatched'
     return plan
   }
-  if (before && opts.strategy === 'skip') return plan
+  if (before && opts.strategy === 'skip') return { ...plan, reason: 'skip' }
   if (collision) {
     issues.push('collision')
     plan.category = 'Conflict'
     return plan
   }
   if (match.inconsistent) issues.push('metadata')
-  if (match.kind === 'Probable') conflicts.push('verifyMatch')
+  if (decision.stale) conflicts.push('stale')
+  if (match.kind === 'Probable' && !decision.verified) conflicts.push('verifyMatch')
   const overwrite = opts.strategy === 'overwrite'
   if (!before) {
-    if (!opts.status) return plan
+    if (!opts.status) return { ...plan, reason: 'noStatus' }
     patch.type = a.type
   } else if (opts.status && before.type !== a.type) {
     if (!overwrite && (before.type === 2 || a.type === 1)) issues.push('protectedStatus')
     else {
       patch.type = a.type
-      if (before.type !== 1 && a.type !== 2) conflicts.push('status')
+      if (before.type !== 1 && a.type !== 2 && before.type !== 2 && a.type !== 1)
+        conflicts.push('status')
       if (overwrite && (before.type === 2 || a.type === 1)) conflicts.push('regression')
     }
   }
@@ -139,22 +142,24 @@ export function diff(
       if (before?.comment) conflicts.push('comments')
     }
   }
-  if (decision.keep) {
-    if (conflicts.includes('status') || conflicts.includes('regression')) delete patch.type
-    if (conflicts.includes('rating')) delete patch.rate
-    if (conflicts.includes('tags')) delete patch.tags
-    if (conflicts.includes('comments')) delete patch.comment
+  plan.proposed = { ...patch }
+  for (const key of Object.keys(patch) as Field[]) {
+    const choice = decision.fields?.[key]
+    if (!choice || (!before && key === 'type')) continue
+    if (choice === 'bgm') delete patch[key]
+    for (const name of [fieldNames[key], ...(key === 'type' ? ['regression'] : [])]) {
+      const i = conflicts.indexOf(name)
+      if (i >= 0) conflicts.splice(i, 1)
+    }
   }
   if (opts.progress && a.watched) plan.episodeIds = progress(match, before, decision.episodes, issues)
   const reviewProgress = needsEpisodes(issues)
   if (!reviewProgress && !Object.keys(patch).length && !plan.episodeIds.length) {
     plan.category = issues.length ? 'Skipped' : 'Unchanged'
+    plan.reason = Object.keys(plan.proposed).length ? 'kept' : (issues[0] ?? 'Unchanged')
     return plan
   }
-  if (
-    reviewProgress ||
-    (conflicts.length && !decision.accept && (!decision.keep || conflicts.includes('verifyMatch')))
-  ) {
+  if (reviewProgress || conflicts.length) {
     plan.category = 'Conflict'
     return plan
   }
@@ -162,12 +167,37 @@ export function diff(
   plan.ready = true
   return plan
 }
-
+export const fieldNames = { type: 'status', rate: 'rating', tags: 'tags', comment: 'comments' } as const
+export const fields = Object.keys(fieldNames) as Field[]
+export const pending = (p: Plan) => p.category === 'Conflict' || p.category === 'Unmatched'
+export const malId = (p: Plan) => p.match.anime.id
+export function revise(choices: Choices, old: Options, next: Options) {
+  const revised: Choices = {}
+  for (const [id, d] of Object.entries(choices)) {
+    const values = { ...d.fields }
+    for (const key of fields) {
+      const name = fieldNames[key]
+      if (
+        old[name] !== next[name] ||
+        ((key === 'tags' || key === 'comment') &&
+          (old.strategy === 'overwrite') !== (next.strategy === 'overwrite'))
+      )
+        delete values[key]
+    }
+    revised[Number(id)] = {
+      ...d,
+      fields: values,
+      episodes: old.progress === next.progress ? d.episodes : undefined,
+    }
+  }
+  return revised
+}
 export function plans(
   matches: Match[],
   existing: Map<number, Collection>,
   options: Options,
-  choices: Record<number, Decision>,
+  choices: Choices,
+  completed: ReadonlySet<number> = new Set(),
 ) {
   const counts = new Map<number, number>()
   for (const m of matches)
@@ -175,35 +205,46 @@ export function plans(
       counts.set(m.subject.id, (counts.get(m.subject.id) ?? 0) + 1)
   return matches.map((m) => {
     const id = m.subject?.id ?? 0
+    if (completed.has(m.anime.id))
+      return { ...diff(m, existing.get(id), options, { skip: true }), reason: 'done' }
     return diff(m, existing.get(id), options, choices[m.anime.id], (counts.get(id) ?? 0) > 1)
   })
 }
 
 // Only resolve single-target plans. Regressions and destructive replacements stay per-row.
-export function bulkCandidates(rows: Plan[], exclude: Set<number>) {
+export function bulkCandidates(rows: Plan[]) {
   return rows.filter(
     (p) =>
       p.category === 'Conflict' &&
       p.match.subject &&
-      !exclude.has(p.match.anime.id) &&
+      p.match.candidates.length <= 1 &&
       !p.issues.includes('collision') &&
       p.conflicts.every((c) => c === 'verifyMatch' || c === 'rating' || c === 'status'),
   )
 }
 
-export function approveBatch(candidates: Plan[], choices: Record<number, Decision>, keep: boolean) {
+export interface Bulk {
+  keep: boolean
+  progress: boolean
+  verify: boolean
+}
+export function approveBatch(candidates: Plan[], choices: Choices, actions: Bulk) {
   const next = { ...choices }
-  for (const plan of candidates) {
-    const id = plan.match.anime.id
-    const previous = choices[id]
-    const fields = plan.conflicts.some((c) => c !== 'verifyMatch')
-    next[id] = {
-      ...previous,
-      ...(plan.conflicts.length && !previous?.accept
-        ? { accept: true, keep: previous?.keep || (fields && keep) }
-        : {}),
-      ...(needsEpisodes(plan.issues) ? { episodes: [] } : {}),
+  for (const p of bulkCandidates(candidates)) {
+    const id = malId(p)
+    const d = { ...choices[id] }
+    if (actions.verify && p.conflicts.includes('verifyMatch')) d.verified = true
+    if (actions.keep) {
+      for (const key of ['type', 'rate'] as const)
+        if (p.conflicts.includes(fieldNames[key])) d.fields = { ...d.fields, [key]: 'bgm' }
     }
+    if (actions.progress && needsEpisodes(p.issues)) d.episodes = []
+    if (
+      d.verified !== choices[id]?.verified ||
+      d.fields !== choices[id]?.fields ||
+      d.episodes !== choices[id]?.episodes
+    )
+      next[id] = d
   }
   return next
 }

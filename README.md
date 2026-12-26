@@ -4,16 +4,21 @@
 
 Migrate an **anime** collection from MyAnimeList to Bangumi in your browser. Preview differences, resolve uncertain matches and choose what to write. This static React app has no backend, account database, analytics or background sync. The interface supports English and Simplified Chinese, light and dark themes, keyboard navigation and mobile screens.
 
-Tap the progress dial to change colors. The lightning button toggles animations. The app also honors your device’s reduced motion setting. The scanning light indicates a task without a known total. Counts and percentages reflect processed entries.
+Midnight Transit starts in dark mode. Settings includes the dawn theme, language, motion and request concurrency (default 2). Animations respect reduced motion. **Try a demo** opens 300 simulated entries with an isolated in-memory collection and mapping store.
 
 ## Import a list
 
-1. Sign in to [MyAnimeList Export](https://myanimelist.net/panel.php?go=export), choose **Anime List**, select **Export** and download the generated file. Drop the UTF-8 `.xml` or `.xml.gz` into the app. Review totals and skipped rows.
-2. Sign in to [Bangumi's access token page](https://next.bgm.tv/demo/access-token). Create a short-lived Personal Access Token with collection write permission. Copy it into **Connect**. Never send a token in a bug report.
-3. Verify the account. The app reads all anime collection pages, including private entries. **Match** uses local ID pairs and queries Bangumi for subjects, titles and episode records. This step can take minutes for large lists.
-4. In **Review**, export the original collection snapshot first. Use **Edit** to choose a merge strategy and fields. Open a title or plan to compare changes. **Find match** and **Remap** search by title or subject ID. With progress enabled, select a target for a watched entry to go straight to episode selection, or use **Episodes** on a row. **Review episodes** steps through unresolved progress in the filtered list. If an episode lookup fails, retry it or omit progress while keeping the match. Reliable, conflict-free changes are preselected. **Approve matched** covers eligible single candidates across all filtered pages. It keeps conflicting Bangumi ratings and status by default, with an option to use MAL values. Uncertain or unavailable progress is omitted unless you select episodes yourself. You can immediately undo the batch before writing. The header checkbox applies to all filtered eligible rows across pages. Hidden selections stay selected.
-5. Review the account, field counts and selection before **Confirm write**. New entries follow Bangumi's default visibility and may be public or appear on its timeline. Cancellation stops further work. An in-flight request may already have committed. There is no automatic rollback.
-6. Export JSON or CSV. After cancellation, selected entries that have yet to start appear as **Pending**. **Resume unfinished** rechecks pending, failed and partially completed entries and sends only missing changes. If another client changed the same field, reload the collection and review again. Reloading or disconnecting clears the task. Disconnect when finished and revoke the token on Bangumi.
+1. **Prepare**. Sign in to [MyAnimeList Export](https://myanimelist.net/panel.php?go=export), choose **Anime List → Export** and import the downloaded UTF-8 `.xml` or `.xml.gz`. Check counts and rejected rows. Generate a short-lived [Bangumi token](https://next.bgm.tv/demo/access-token) with collection write permission. Paste it and choose **Load & match collection** to verify your account, read all anime entries including private ones and match titles and episodes. Resume a stopped match on the same page. Switching accounts clears decisions and keeps the file.
+2. **Review**. Resolve questions first. Under **Ready**, reliable changes are preselected. Select the visible page or all filtered results. Selections outside the filter are retained. **Unchanged** explains exclusions and safeguards. Filter by match type under **All**.
+3. **Confirm**. Choose **Preview writes** to check the account, titles and fields. Open a count to inspect the corresponding titles. Save the original snapshot, which contains private data. Only **Confirm write** starts writing. New entries may appear publicly on your timeline. Stopping prevents future requests. In-flight changes may already have taken effect. Writes cannot be undone here.
+4. **Results**. Continue reviewing other titles or recheck failed, partial and pending entries to send only missing changes. Refresh and review affected titles if another client edited the same field. Download a cumulative JSON or CSV report by MAL ID before reloading or disconnecting. Both clear the session. Revoke the token on Bangumi when done.
+
+## Review controls
+
+- Search by title, ID or Bangumi URL. Use a match once, remember the pair or forget a saved pair. Changing targets clears decisions tied to the old target.
+- Choose status, rating, tags and comments separately. Open **Episodes** to retry loading, apply a selection or omit progress. **Save & next** confirms field decisions. Migration settings previews how many titles are affected.
+- Use the left and right arrows to navigate. On mobile, open a title full-screen and return with Esc or **List**. **Later** leaves questions open. Restore excluded titles under **Unchanged**.
+- Bulk review covers all filtered pages. Keep conflicting ratings and status, skip uncertain progress or explicitly approve single probable matches. Inspect the scope before applying. You can undo the latest bulk operation.
 
 ## Mapping and safeguards
 
@@ -39,6 +44,8 @@ Use a modern browser with Fetch, Web Workers, AbortSignal and DecompressionStrea
 ## Development and deployment
 
 Use Node.js 24 and the pnpm version in `package.json`. Run `pnpm install --frozen-lockfile`, then `pnpm dev`. Run `pnpm lint`, `pnpm typecheck`, `pnpm test` and `pnpm build` before submitting. Preview the static `dist/` directory with `pnpm preview`. Vite uses relative paths for project subdirectories.
+
+For browser regression tests on Linux, use Noto Sans CJK SC and run `pnpm exec playwright install chromium --only-shell`. After building, run `pnpm test:e2e`. Tests intercept external traffic, mock writes and exercise six widths from 360 to 1920px. Review screenshot differences before updating intentional changes with `pnpm test:e2e --update-snapshots`.
 
 In **Settings → Pages → Build and deployment**, choose **GitHub Actions**. Pages availability for private repositories depends on the owner's plan. Review site visibility separately. Pull requests run checks. Passing builds on `main` deploy to Pages. The weekly mapping workflow needs permission to push the generated files to `main`. With branch protection, run `pnpm mapping` and `node scripts/titles.mjs` locally and submit the change through review. Failed downloads or validation leave the checked-in mapping intact.
 

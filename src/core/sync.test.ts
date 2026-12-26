@@ -1,9 +1,9 @@
 import { expect, it, vi } from 'vitest'
 import type { Anime, Collection, EpisodeState, Match, Subject } from '../types'
 import { ApiError, type Bangumi } from '../api/bangumi'
-import { approveBatch, bulkCandidates, diff, defaults, plans } from './diff'
+import { approveBatch, bulkCandidates, diff, defaults, plans, revise } from './diff'
 import { matchOne, indexPairs } from './matcher'
-import { retryable, sync } from './sync'
+import { retryable, sync, reconcile } from './sync'
 import { csv } from '../utils/download'
 const anime: Anime = {
   id: 1,
@@ -71,7 +71,7 @@ it('auto-selects a unique corroborated title but requires review for weak or amb
   const weak = await matchOne(api, { ...anime, format: '' }, indexPairs([]), undefined, signal)
   expect(weak.kind).toBe('Probable')
   expect(diff(weak, undefined, defaults).ready).toBe(false)
-  expect(diff(weak, undefined, defaults, { accept: true }).ready).toBe(true)
+  expect(diff(weak, undefined, defaults, { verified: true }).ready).toBe(true)
   api.search = async () => [subject, { ...subject, id: 11 }]
   expect((await matchOne(api, anime, indexPairs([]), undefined, signal)).kind).toBe('Ambiguous')
 })
@@ -102,14 +102,16 @@ it('keeps comments opt-in, validates limits and blocks conflicts until approved'
   expect(p.issues).toEqual(['invalidTags', 'invalidComment'])
   const m = { ...match, episodes: [ep(1, 2), ep(2, 2)] }
   expect(diff(m, existing, defaults).ready).toBe(false)
-  expect(diff(m, existing, defaults, { keep: true }).patch).toEqual({})
-  expect(diff(m, existing, defaults, { accept: true }).patch).toEqual({ rate: 8 })
+  expect(diff(m, existing, defaults, { fields: { rate: 'bgm' } }).patch).toEqual({})
+  expect(diff(m, existing, defaults, { verified: true, fields: { rate: 'mal' } }).patch).toEqual({
+    rate: 8,
+  })
   expect(diff(m, { ...existing, rate: 8 }, defaults).category).toBe('Unchanged')
 })
 it('sorts regular episodes, preserves existing watched IDs and never auto-fills gaps or SP', () => {
   expect(diff(match, undefined, defaults).episodeIds).toEqual([10, 20])
   const m = { ...match, episodes: [ep(1, 2), ep(2, 0, 1), ep(3)] }
-  expect(diff(m, undefined, defaults, { accept: true }).ready).toBe(false)
+  expect(diff(m, undefined, defaults, { verified: true, fields: { rate: 'mal' } }).ready).toBe(false)
   expect(diff(m, undefined, defaults, { episodes: [10, 20, 30] }).episodeIds).toEqual([30])
   const dropped = { ...match, episodes: [ep(1, 3), ep(2)] }
   expect(diff(dropped, undefined, defaults).ready).toBe(false)
@@ -242,7 +244,7 @@ it.each([undefined, 10])(
     const omitted = diff(found, undefined, defaults, { episodes: [] })
     expect(omitted).toMatchObject({ ready: true, issues: ['omittedProgress'], episodeIds: [] })
     expect(omitted.patch).toEqual({ type: 2, rate: 8 })
-    const bulk = approveBatch(bulkCandidates([blocked], new Set()), {}, true)
+    const bulk = approveBatch([blocked], {}, { keep: false, verify: false, progress: true })
     expect(diff(found, undefined, defaults, bulk[anime.id])).toEqual(omitted)
     const refreshed = { ...found, episodeError: undefined, episodes: [ep(1, 2), ep(2)] }
     expect(diff(refreshed, undefined, defaults).episodeIds).toEqual([20])
@@ -351,9 +353,9 @@ it('approves across pages without changing exclusions, manual episodes or ambigu
     diff(match, existing, { ...defaults, comments: true, strategy: 'overwrite' }),
     diff({ ...match, anime: { ...anime, type: 1 } }, existing, { ...defaults, strategy: 'overwrite' }),
   ]
-  const filtered = bulkCandidates([...rows, ...unsafe], new Set([3]))
+  const filtered = bulkCandidates([...rows.filter((p) => p.match.anime.id !== 3), ...unsafe])
   expect(filtered).toHaveLength(108)
-  const next = approveBatch(filtered, choices, true)
+  const next = approveBatch(filtered, choices, { keep: true, progress: true, verify: true })
   expect(next[1].episodes).toEqual([20])
   expect(next[2]).toEqual({ skip: true })
   expect(next[3]).toBeUndefined()
@@ -363,17 +365,19 @@ it('approves across pages without changing exclusions, manual episodes or ambigu
 it('keeps conflicting values by default and omits only uncertain progress in bulk', () => {
   const m = { ...match, episodes: [ep(1), ep(3)] }
   const before = { ...existing, ep_status: 0, type: 1 as const }
-  const rows = bulkCandidates([diff(m, before, defaults)], new Set())
-  const keep = approveBatch(rows, {}, true)
+  const rows = bulkCandidates([diff(m, before, defaults)])
+  const keep = approveBatch(rows, {}, { keep: true, progress: true, verify: false })
   const after = diff(m, before, defaults, keep[1])
   expect(after.patch).toEqual({ type: 2 })
   expect(after.episodeIds).toEqual([])
   expect(after.issues).toContain('omittedProgress')
   expect(after.ready).toBe(true)
-  const replace = approveBatch(rows, {}, false)
-  expect(diff(m, before, defaults, replace[1]).patch).toEqual({ type: 2, rate: 8 })
-  expect(approveBatch(rows, { 1: { keep: true } }, false)[1].keep).toBe(true)
-  expect(approveBatch(rows, { 1: { accept: true } }, true)[1].keep).toBeUndefined()
+  const progressOnly = approveBatch(rows, {}, { keep: false, progress: true, verify: false })
+  expect(diff(m, before, defaults, progressOnly[1]).ready).toBe(false)
+  expect(diff(m, before, defaults, { ...progressOnly[1], fields: { rate: 'mal' } }).patch).toEqual({
+    type: 2,
+    rate: 8,
+  })
 })
 it('keeps sequel punctuation distinct and checks the alias when English evidence is weak', async () => {
   const show = { ...anime, title: 'Series!' }
@@ -393,4 +397,55 @@ it('keeps sequel punctuation distinct and checks the alias when English evidence
   expect(found.kind).toBe('Ambiguous')
   api.search = async () => [{ ...subject, name: 'Series!!' }]
   expect((await matchOne(api, show, indexPairs([]), undefined, signal)).subject).toBeUndefined()
+})
+
+it('keeps independent field decisions through unrelated options and reversible exclusions', () => {
+  const m: Match = { ...match, kind: 'Probable' }
+  const before: Collection = { ...existing, type: 3, ep_status: 0 }
+  const choices = {
+    1: { verified: true, fields: { rate: 'bgm' as const, type: 'mal' as const }, episodes: [20] },
+  }
+  const options = { ...defaults, tags: true }
+  const revised = revise(choices, defaults, options)
+  expect(revised[1]).toEqual(choices[1])
+  expect(diff(m, before, options, revised[1])).toMatchObject({
+    ready: true,
+    episodeIds: [20],
+    patch: { type: 2, tags: ['kept', 'new'] },
+  })
+  expect(diff(m, before, options, revised[1]).patch).not.toHaveProperty('rate')
+  const disabled = revise(revised, options, { ...options, rating: false })
+  expect(disabled[1].verified).toBe(true)
+  expect(disabled[1].fields).toEqual({ type: 'mal' })
+  expect(diff(m, before, options, disabled[1]).ready).toBe(false)
+  expect(diff(m, before, options, { ...choices[1], skip: true }).ready).toBe(false)
+})
+it('requires explicit per-field choices for destructive changes and preserves privacy', () => {
+  const m: Match = { ...match, anime: { ...anime, type: 1, rate: 0, watched: 0 } }
+  const opts = { ...defaults, strategy: 'overwrite' as const, tags: true, comments: true }
+  const plan = diff(m, existing, opts)
+  expect(plan.conflicts).toEqual(['regression', 'tags', 'comments'])
+  expect(bulkCandidates([plan])).toEqual([])
+  expect(diff(m, existing, opts, { fields: { type: 'mal', tags: 'bgm' } }).ready).toBe(false)
+  expect(
+    diff(m, existing, opts, { fields: { type: 'mal', tags: 'bgm', comment: 'mal' } }).patch,
+  ).toEqual({ type: 1, comment: anime.comment })
+})
+it('rechecks partial writes without saving and counts only missing progress for retry', async () => {
+  const save = vi.fn(),
+    watch = vi.fn()
+  const p = diff(match, undefined, defaults)
+  const api = mock({
+    save,
+    watch,
+    collection: async () => ({ ...existing, rate: 8, ep_status: 1 }),
+    episodes: async () => [ep(1, 2), ep(2)],
+  })
+  expect(await reconcile(api, 'user', p, signal)).toMatchObject({
+    category: 'Update',
+    patch: {},
+    episodeIds: [20],
+  })
+  expect(save).not.toHaveBeenCalled()
+  expect(watch).not.toHaveBeenCalled()
 })

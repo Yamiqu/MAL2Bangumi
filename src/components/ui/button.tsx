@@ -6,15 +6,15 @@ import { clsx } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 
 const variants = cva(
-  'inline-flex shrink-0 items-center justify-center gap-2 rounded-lg font-medium whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed [&_svg]:shrink-0 [&_svg]:size-[17px]',
+  'inline-flex items-center justify-center gap-2 rounded-lg font-medium whitespace-normal transition-colors disabled:opacity-45 disabled:cursor-not-allowed [&_svg]:shrink-0 [&_svg]:size-[17px]',
   {
     variants: {
       variant: { default: 'primary', outline: 'outline-btn', ghost: 'ghost' },
       size: {
-        default: 'h-10 px-4 text-sm',
-        sm: 'h-8 px-3 text-[13px]',
+        default: 'min-h-10 px-4 text-sm',
+        sm: 'min-h-8 px-3 text-[13px]',
         icon: 'size-9',
-        lg: 'h-11 px-6 text-[15px]',
+        lg: 'min-h-11 px-6 text-[15px]',
       },
     },
     defaultVariants: { variant: 'default', size: 'default' },

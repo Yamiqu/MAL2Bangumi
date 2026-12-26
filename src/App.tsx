@@ -1,43 +1,40 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  ArrowLeft,
-  ArrowRight,
-  CheckCircle2,
-  Download,
-  KeyRound,
-  RefreshCw,
-  ShieldCheck,
-  TriangleAlert,
-} from 'lucide-react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { ArrowLeft, RefreshCw } from 'lucide-react'
 import { Bangumi, message } from './api/bangumi'
-import { Header, Footer, Steps, Link, tokenUrl } from './components/Shell'
-import { Transfer } from './components/Transfer'
+import { live, prepare, type Cache, type Source } from './api/source'
+import { demo } from './api/demo'
+import { Header, Footer, Steps } from './components/Shell'
+import { Transfer, type Progress } from './components/Transfer'
 import { Button } from './components/ui/button'
 import { Dialog } from './components/ui/dialog'
-import { Import, Stats, type List } from './components/Import'
-import { Review, mappingKey } from './components/Review'
-import { defaults, plans } from './core/diff'
-import { batch, sync, retryable, type Result } from './core/sync'
-import { loadIndex, matchOne, type Index } from './core/matcher'
+import { Import, type List } from './components/Import'
+import { Review } from './components/Review'
+import { Preview, Results } from './components/Report'
+import { malId, plans } from './core/diff'
+import { batch, sync, reconcile, type Result } from './core/sync'
+import { initial, reducer, report, type Phase } from './core/session'
 import { Language, useText, type Lang } from './locales'
 import { importFile } from './utils/import'
-import { csv, download } from './utils/download'
 import { read, remember } from './utils/storage'
-import type { Collection, Decision, Match, Profile } from './types'
 
+const steps: Record<Phase, number> = {
+  prepare: 0,
+  matching: 0,
+  review: 1,
+  preview: 2,
+  writing: 2,
+  result: 3,
+}
 export default function App() {
   const [lang, setLang] = useState<Lang>(() => (read('lang') === 'en' ? 'en' : 'zh'))
-  const [dark, setDark] = useState(() =>
-    read('theme') ? read('theme') === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches,
-  )
-  const [session, reset] = useState(0)
+  const [dark, setDark] = useState(() => read('theme') !== 'light')
   useEffect(() => {
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'
     document.documentElement.classList.toggle('dark', dark)
   }, [lang, dark])
   return (
     <Language.Provider value={lang}>
-      <Header
+      <Workflow
         dark={dark}
         toggleTheme={() => {
           setDark(!dark)
@@ -49,69 +46,63 @@ export default function App() {
           remember('lang', next)
         }}
       />
-      <Workflow key={session} reset={() => reset(session + 1)} />
       <Footer />
     </Language.Provider>
   )
 }
-type Session = { api: Bangumi; me: Profile; collections: Collection[]; index: Index }
-function Workflow({ reset }: { reset: () => void }) {
+function Workflow(appearance: { dark: boolean; toggleTheme: () => void; toggleLang: () => void }) {
   const { t, label } = useText()
-  const [step, go] = useState(0)
-  const [list, setList] = useState<List>()
-  const [session, setSession] = useState<Session>()
-  const [concurrency, setConcurrency] = useState(2)
+  const [state, dispatch] = useReducer(reducer, initial)
+  const { phase, list, session, existing, options, choices, exclude, completed, queue, results, retry } =
+    state
+  const [limit, setLimit] = useState(2)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
-  const [matches, setMatches] = useState<Match[]>([])
-  const [choices, setChoices] = useState<Record<number, Decision>>({})
-  const [options, change] = useState(defaults)
-  const [exclude, setExclude] = useState(new Set<number>())
-  const [modal, setModal] = useState<'sync' | 'restart' | 'retry'>()
-  const [progress, setProgress] = useState({ n: 0, total: 0, title: '' })
-  const [results, setResults] = useState<Result[]>([])
-  const [cancelled, setCancelled] = useState(false)
+  const [modal, open] = useState<'disconnect' | 'switch'>()
+  const [progress, update] = useState<Progress>({ phase: 'connect' })
+  const [limited, setLimited] = useState(false)
+  const cache = useRef<Cache | null>(null)
   const request = useRef<AbortController | null>(null)
-  const token = useRef<HTMLInputElement>(null)
   const main = useRef<HTMLElement>(null)
+  const demoMode = !!cache.current?.source.demo
+  const username = session?.me.username ?? cache.current?.me?.username
   useEffect(() => {
     main.current?.focus({ preventScroll: true })
     window.scrollTo(0, 0)
-  }, [step])
-  useEffect(() => () => request.current?.abort(), [])
-  const existing = useMemo(
-    () => new Map(session?.collections.map((row) => [row.subject_id, row])),
-    [session],
+  }, [phase])
+  useEffect(
+    () => () => {
+      request.current?.abort()
+    },
+    [],
   )
+  useEffect(() => {
+    if (!session && !busy && phase !== 'matching') return
+    function leave(event: BeforeUnloadEvent) {
+      event.preventDefault()
+      event.returnValue = true
+    }
+    window.addEventListener('beforeunload', leave)
+    const timer = setInterval(() => {
+      const api = cache.current?.source.api
+      setLimited(api instanceof Bangumi && api.limitedUntil > Date.now())
+    }, 500)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('beforeunload', leave)
+    }
+  }, [busy, phase, session])
   const rows = useMemo(
-    () => plans(matches, existing, options, choices),
-    [matches, existing, options, choices],
+    () => plans(session?.matches ?? [], existing, options, choices, completed),
+    [session, existing, options, choices, completed],
   )
-  const selected = rows.filter((p) => p.ready && !exclude.has(p.match.anime.id))
-  const unfinished = results.filter(retryable)
-  const failures = unfinished.filter((r) => r.status !== 'pending')
-  const retry = modal === 'retry'
-  const unfinishedIds = new Set(unfinished.map((r) => r.malId))
-  const pending = retry ? selected.filter((p) => unfinishedIds.has(p.match.anime.id)) : selected
-  const omitted = pending.filter((p) =>
-    p.issues.some((i) => i === 'omittedProgress' || i === 'noEpisodes' || i === 'progressMismatch'),
-  ).length
-  const totals = { status: 0, rating: 0, tags: 0, comments: 0, progress: 0 }
-  for (const plan of pending) {
-    if (plan.patch.type) totals.status++
-    if (plan.patch.rate) totals.rating++
-    if (plan.patch.tags) totals.tags++
-    if (plan.patch.comment) totals.comments++
-    totals.progress += plan.episodeIds.length
-  }
-
+  const selected = rows.filter((p) => p.ready && !exclude.has(malId(p)))
   async function run(task: (signal: AbortSignal) => Promise<void>) {
-    if (busy) return
-    setBusy(true)
-    setError('')
-    setProgress({ n: 0, total: 0, title: '' })
+    if (request.current) return
     const controller = new AbortController()
     request.current = controller
+    setError('')
+    setBusy(true)
     try {
       await task(controller.signal)
     } catch (e) {
@@ -120,389 +111,289 @@ function Workflow({ reset }: { reset: () => void }) {
         controller.abort()
       }
     } finally {
-      setBusy(false)
       request.current = null
+      setBusy(false)
     }
   }
-  function connect() {
-    if (!list || !token.current?.value.trim()) return
-    const api = new Bangumi(token.current.value, concurrency)
-    token.current.value = ''
-    void run(async (signal) => {
-      const me = await api.me(signal)
-      const collections = await api.collections(me.username, signal, (n, total) =>
-        setProgress({ n, total, title: me.username }),
-      )
-      const index = await loadIndex(signal)
-      setSession({ api, me, collections, index })
-      go(2)
+  function reset(keep = false) {
+    cache.current = null
+    setError('')
+    open(undefined)
+    setLimited(false)
+    dispatch({
+      type: 'reset',
+      list: keep ? list : undefined,
+      revoke: !keep && !demoMode && phase !== 'prepare',
     })
   }
-  function match() {
-    if (!list || !session) return
-    const { api, index } = session
-    api.concurrency = concurrency
+  function connect(files: List, source?: Source) {
+    if (source) cache.current = { source, matches: new Map() }
+    const current = cache.current!
+    dispatch({ type: 'matching', list: files })
     void run(async (signal) => {
-      const next = await batch(
-        list.anime,
-        concurrency,
+      if (current.source.api instanceof Bangumi) current.source.api.concurrency = limit
+      const session = await prepare(current, files.anime, limit, signal, update)
+      dispatch({ type: 'matched', session })
+    })
+  }
+  function write() {
+    if (!session || phase !== 'preview' || !queue.length) return
+    void run(async (signal) => {
+      dispatch({ type: 'write' })
+      const { api } = session.source
+      if (api instanceof Bangumi) api.concurrency = limit
+      let success = 0,
+        errors = 0
+      const previous = retry ? queue.map((p) => results.get(malId(p))!) : undefined
+      const output = await sync(
+        api,
+        session.me.username,
+        queue,
+        new Set(queue.map(malId)),
+        limit,
         signal,
-        (a) => matchOne(api, a, index, Number(read(mappingKey(a.id))) || undefined, signal),
-        (n, a) => setProgress({ n, total: list.anime.length, title: a.title }),
+        (n, title) => update({ phase: 'sync', n, total: queue.length, title, success, errors }),
+        previous,
+        (r) => {
+          if (r.status === 'failed' || r.status === 'partial') errors++
+          else if (r.status === 'success') success++
+        },
+      )
+      dispatch({ type: 'finish', batch: output })
+    })
+  }
+  function resume() {
+    if (!session) return
+    void run(async (signal) => {
+      const checked = await batch(
+        queue,
+        limit,
+        signal,
+        async (p) => {
+          try {
+            return {
+              plan: await reconcile(session.source.api, session.me.username, p, signal),
+              stale: false,
+            }
+          } catch (e) {
+            if (message(e) !== 'stale') throw e
+            return { plan: p, stale: true }
+          }
+        },
+        (n, p) => update({ phase: 'refresh', n, total: queue.length, title: p.match.anime.title }),
       )
       signal.throwIfAborted()
-      setMatches(next)
-      go(3)
-    })
-  }
-  function start() {
-    if (!session || !pending.length) return
-    const { api, me } = session
-    api.concurrency = concurrency
-    setModal(undefined)
-    go(4)
-    void run(async (signal) => {
-      try {
-        const report = await sync(
-          api,
-          me.username,
-          rows,
-          new Set(pending.map((p) => p.match.anime.id)),
-          concurrency,
-          signal,
-          (n, title) => setProgress({ n, title, total: pending.length }),
-          retry ? results : undefined,
-        )
-        setResults(report)
-        setCancelled(signal.aborted)
-        go(5)
-      } catch (e) {
-        go(retry ? 5 : 3)
-        throw e
+      const receipts = checked.flatMap<Result>(({ plan, stale }, i) => {
+        const prior = results.get(malId(plan))!
+        if (stale)
+          return [
+            { ...prior, error: 'stale', status: prior.status === 'partial' ? 'partial' : 'failed' },
+          ]
+        // A lost response may hide a committed change. Include it in the cumulative receipt.
+        const original = queue[i]
+        const missing = new Set(plan.episodeIds)
+        const episodes = original.episodeIds.filter((id) => !missing.has(id))
+        const fields = Object.keys(original.patch).filter((key) => !(key in plan.patch))
+        if (!fields.length && !episodes.length) return []
+        const pending = missing.size || Object.keys(plan.patch).length
+        return [
+          { ...prior, fields, episodes, status: pending ? 'partial' : 'success', error: undefined },
+        ]
+      })
+      dispatch({ type: 'finish', batch: receipts })
+      if (!checked.some((item) => item.stale)) {
+        const pending = checked
+          .map((item) => item.plan)
+          .filter((p) => p.episodeIds.length || Object.keys(p.patch).length)
+        if (pending.length) dispatch({ type: 'preview', queue: pending, retry: true })
       }
     })
   }
-  const limits = (
-    <label className="mt-4">
-      {t('并发请求数', 'Concurrent requests')}
-      <select
-        value={concurrency}
-        disabled={busy}
-        onChange={(e) => setConcurrency(Number(e.target.value))}
-      >
-        {[1, 2, 3, 4].map((n) => (
-          <option key={n}>{n}</option>
-        ))}
-      </select>
-    </label>
-  )
-  const progressBox = (
-    <div className="mt-6">
-      <Transfer phase={step === 1 ? 'connect' : step === 2 ? 'match' : 'sync'} {...progress} />
-      <div className="actions">
-        <Button variant="outline" onClick={() => request.current?.abort()}>
-          {t('取消后续请求', 'Cancel remaining requests')}
-        </Button>
-      </div>
-    </div>
-  )
+  function refresh() {
+    if (!session) return
+    void run(async (signal) => {
+      const next = new Map(existing)
+      const { api } = session.source
+      const stale = queue.filter((p) => results.get(malId(p))?.error === 'stale')
+      const matches = await batch(
+        stale,
+        limit,
+        signal,
+        async (p) => {
+          const id = p.match.subject!.id
+          const now = await api.collection(session.me.username, id, signal)
+          if (now) next.set(id, now)
+          else next.delete(id)
+          const episodes = p.match.anime.watched ? await api.episodes(id, signal) : undefined
+          return { ...p.match, episodes, episodeError: undefined }
+        },
+        (n, p) => update({ phase: 'refresh', n, total: stale.length, title: p.match.anime.title }),
+      )
+      signal.throwIfAborted()
+      dispatch({ type: 'refresh', matches, existing: next })
+    })
+  }
+  const writing = phase === 'writing'
+  const reading = phase === 'matching' || (phase === 'result' && busy)
+  const canLeave = !busy && !writing && phase !== 'prepare'
   return (
-    <main ref={main} tabIndex={-1} className={step === 3 ? 'wide' : ''}>
-      <Steps step={step} />
-      {error && (
-        <p role="alert" className="error row">
-          <TriangleAlert size={17} />
-          {label(error)}
-        </p>
-      )}
-      {step === 0 && (
-        <Import
-          list={list}
-          busy={busy}
-          upload={(file) => run(async () => setList({ ...(await importFile(file)), name: file.name }))}
-          next={() => {
-            setError('')
-            go(1)
-          }}
-        />
-      )}
-      {step === 1 && list && (
-        <section className="card">
-          <h1>{t('连接 Bangumi', 'Connect Bangumi')}</h1>
-          <p className="muted mb-6">
-            {t(
-              '验证令牌后，将读取你的 Bangumi 动画收藏，包括私密条目。',
-              'Verify your token to read your anime collection, including private entries.',
-            )}
-          </p>
-          {busy ? (
-            progressBox
-          ) : (
-            <>
-              <Stats list={list} />
-              <form
-                className="mt-7"
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  connect()
-                }}
-              >
-                <div className="row justify-between flex-wrap mb-2">
-                  <label htmlFor="token">
-                    <KeyRound size={16} />
-                    Personal Access Token
-                  </label>
-                  <Link href={tokenUrl}>{t('获取令牌', 'Get a token')}</Link>
-                </div>
-                <input
-                  ref={token}
-                  id="token"
-                  type="password"
-                  autoComplete="off"
-                  spellCheck={false}
-                  required
-                  className="w-full"
-                  disabled={busy}
-                  placeholder={t('粘贴 Bangumi 访问令牌', 'Paste a Bangumi access token')}
-                />
-                <p className="muted text-[13px] mt-3">
-                  {t(
-                    '令牌仅在内存中保存，只发送给 api.bgm.tv。刷新页面或重新开始即可清除。',
-                    'Kept in memory and sent only to api.bgm.tv. Reload or start over to clear it.',
-                  )}
-                </p>
-                <div className="actions">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() => {
-                      setError('')
-                      go(0)
-                    }}
-                  >
-                    <ArrowLeft />
-                    {t('返回', 'Back')}
-                  </Button>
-                  <Button>
-                    {t('验证并读取收藏', 'Verify and load collection')}
-                    <ArrowRight />
-                  </Button>
-                </div>
-              </form>
-            </>
-          )}
-        </section>
-      )}
-      {step === 2 && session && list && (
-        <section className="card">
-          <h1>{t('匹配动画条目', 'Match anime')}</h1>
-          <p className="row mt-4">
-            <CheckCircle2 size={18} className="green" />@{session.me.username} ·{' '}
-            {session.collections.length} {t('部已有收藏', 'existing entries')}
-          </p>
-          <p className="muted my-5">
-            {t(
-              '先用本地映射，再向 Bangumi 查询作品、必要的标题和章节。大型列表可能需要几分钟。此步骤不会修改收藏。',
-              'Local mappings are checked first. Bangumi receives subject, episode and fallback title queries. Large lists can take several minutes. This step is read-only.',
-            )}
-          </p>
-          {!busy ? (
-            <>
-              {limits}
-              <div className="actions">
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setError('')
-                    setSession(undefined)
-                    go(1)
-                  }}
-                >
-                  <ArrowLeft />
-                  {t('更换账号', 'Change account')}
-                </Button>
-                <Button onClick={match}>
-                  {t('开始匹配', 'Start matching')} ({list.anime.length})<ArrowRight />
-                </Button>
-              </div>
-            </>
-          ) : (
-            progressBox
-          )}
-        </section>
-      )}
-      {step === 3 && session && (
-        <Review
-          rows={rows}
-          api={session.api}
-          index={session.index}
-          options={options}
-          existing={session.collections}
-          change={(next) => {
-            change(next)
-            setChoices(
-              Object.fromEntries(
-                Object.entries(choices).map(([id, d]) => [id, { ...d, accept: false, keep: false }]),
-              ),
-            )
-          }}
-          choices={choices}
-          setChoices={setChoices}
-          refreshEpisodes={(match, episodes) => {
-            setMatches((items) =>
-              items.map((item) =>
-                item === match ? { ...item, episodes, episodeError: undefined } : item,
-              ),
-            )
-          }}
-          replace={(m, saved) => {
-            setMatches(matches.map((row) => (row.anime.id === m.anime.id ? m : row)))
-            setChoices({ ...choices, [m.anime.id]: {} })
-            setError(saved ? '' : 'storage')
-          }}
-          exclude={exclude}
-          setExclude={setExclude}
-          count={selected.length}
-          confirm={() => setModal('sync')}
-        />
-      )}
-      {step === 4 && (
-        <section className="card">
-          <h1>{t('正在同步', 'Syncing collection')}</h1>
-          <p className="muted">
-            {t(
-              '取消会停止后续请求，保留已完成的更改。可在本页继续未完成项。',
-              'Cancelling stops future requests. Completed changes stay in place. Resume here before leaving.',
-            )}
-          </p>
-          {progressBox}
-        </section>
-      )}
-      {step === 5 && (
-        <section className="card">
-          <h1>{cancelled ? t('同步已取消', 'Sync cancelled') : t('同步结果', 'Sync results')}</h1>
-          <p className="muted mb-6">
-            @{session?.me.username} ·{' '}
-            {t('报告包含所有导入的有效条目', 'Reports include all valid imported entries')}
-          </p>
-          <div className="stats result-stats">
-            {['success', 'partial', 'failed', 'pending', 'skipped'].map((k) => (
-              <div key={k}>
-                <strong>{results.filter((r) => r.status === k).length}</strong>
-                {label(k)}
-              </div>
-            ))}
+    <>
+      <Header {...appearance} username={username} limit={limit} setLimit={setLimit} locked={busy} />
+      <main tabIndex={-1} ref={main} className={phase === 'review' ? 'wide' : ''}>
+        {demoMode && (
+          <div className="demo row spread">
+            <strong>{t('示例模式', 'Demo mode')}</strong>
+            <Button disabled={busy} variant="ghost" onClick={() => reset()}>
+              {t('退出示例，开始迁移', 'Exit demo & start')}
+            </Button>
           </div>
-          {!!unfinished.length && (
-            <p className="muted mt-4">
-              {t(
-                '继续时将重新核对未完成的条目，只补写缺失的改动。刷新或断开后将清除本次任务。',
-                'Resume rechecks unfinished entries and sends only missing changes. Reloading or disconnecting clears this task.',
-              )}
+        )}
+        <Steps step={steps[phase]} />
+        {error && (
+          <p className="error" role="alert">
+            {label(error)}
+          </p>
+        )}
+        {limited && (
+          <p role="status" className="warning">
+            {t('请求受限，正在等待 Bangumi 恢复…', 'Rate limited. Waiting for Bangumi…')}
+          </p>
+        )}
+        {phase === 'prepare' && (
+          <Import
+            list={list}
+            revoke={!!state.revoke}
+            busy={busy}
+            upload={(file) =>
+              run(async () => {
+                dispatch({ type: 'reset', list: { ...(await importFile(file)), name: file.name } })
+              })
+            }
+            connect={(token) => connect(list!, live(token, limit))}
+            trial={() => {
+              const sample = demo()
+              connect(sample.list, sample.source)
+            }}
+          />
+        )}
+        {(reading || writing) && (
+          <section className="panel stack">
+            <h1>
+              {writing
+                ? t('正在写入收藏', 'Writing changes')
+                : busy
+                  ? t('正在整理动画收藏', 'Preparing your collection')
+                  : t('匹配已暂停', 'Matching paused')}
+            </h1>
+            {username && (
+              <p className="green">
+                ✓ @{username}{' '}
+                {cache.current?.original &&
+                  ' · ' + cache.current.original.length + t(' 部已有收藏', ' existing titles')}
+              </p>
+            )}
+            <p className="muted">
+              {writing
+                ? t(
+                    '已完成的改动会保留，正在发送的请求可能已生效。',
+                    'Completed changes stay in place. In-flight requests may already have taken effect.',
+                  )
+                : t('此阶段只读取数据，不会修改收藏。', 'This step only reads data.')}
             </p>
-          )}
-          {!!failures.length && (
-            <div className="max-h-60 overflow-auto my-4">
-              {failures.map((r) => (
-                <p className="warning" key={r.malId}>
-                  {r.title} · {label(r.status)} · {label(r.error ?? 'network')}
-                </p>
-              ))}
-            </div>
-          )}
-          <div className="actions">
-            <Button variant="outline" onClick={() => download('mal2bangumi.json', results)}>
-              <Download />
-              JSON
-            </Button>
-            <Button variant="outline" onClick={() => download('mal2bangumi.csv', csv(results))}>
-              <Download />
-              CSV
-            </Button>
-            {!!unfinished.length && (
-              <Button onClick={() => setModal('retry')}>
+            {busy ? (
+              <>
+                <Transfer {...progress} />
+                <Button variant="outline" onClick={() => request.current?.abort()}>
+                  {writing
+                    ? t('停止后续写入', 'Stop future writes')
+                    : phase === 'result'
+                      ? t('停止复查', 'Stop rechecking')
+                      : t('停止匹配', 'Stop matching')}
+                </Button>
+              </>
+            ) : (
+              <Button onClick={() => connect(list!)}>
                 <RefreshCw />
-                {t('继续未完成项', 'Resume unfinished')} ({unfinished.length})
+                {t('继续匹配', 'Resume matching')}
+              </Button>
+            )}
+          </section>
+        )}
+        {phase === 'review' && session && (
+          <Review
+            rows={rows}
+            session={session}
+            options={options}
+            choices={choices}
+            exclude={exclude}
+            completed={completed}
+            existing={existing}
+            count={selected.length}
+            edit={(edits, options, match) => dispatch({ type: 'edit', edits, options, match })}
+            preview={() => dispatch({ type: 'preview', queue: selected })}
+          />
+        )}
+        {phase === 'preview' && session && (
+          <Preview
+            session={session}
+            rows={rows}
+            queue={queue}
+            retry={retry}
+            back={() => dispatch(retry ? { type: 'finish', batch: [] } : { type: 'review' })}
+            write={write}
+          />
+        )}
+        {phase === 'result' && session && !busy && (
+          <Results
+            session={session}
+            rows={rows}
+            receipts={report(rows, results)}
+            queue={queue}
+            review={() => dispatch({ type: 'review' })}
+            resume={resume}
+            refresh={refresh}
+            finish={() => reset()}
+          />
+        )}
+        {phase === 'review' && results.size > 0 && (
+          <div className="actions justify-center my-4">
+            <Button variant="ghost" onClick={() => dispatch({ type: 'finish', batch: [] })}>
+              {t('返回累计结果', 'Back to session results')}
+            </Button>
+          </div>
+        )}
+        {canLeave && !demoMode && (
+          <div className="actions justify-center my-4">
+            <Button variant="ghost" onClick={() => open('switch')}>
+              <ArrowLeft />
+              {t('更换账号', 'Switch account')}
+            </Button>
+            {phase !== 'result' && (
+              <Button variant="ghost" onClick={() => open('disconnect')}>
+                {t('断开连接', 'Disconnect')}
               </Button>
             )}
           </div>
-        </section>
-      )}
-      {session && step !== 4 && !busy && (
-        <div className="row justify-center mt-4">
-          <Button variant="ghost" size="sm" onClick={() => setModal('restart')}>
-            <RefreshCw />
-            {t('断开并重新开始', 'Disconnect and restart')}
-          </Button>
-        </div>
-      )}
-      {modal && (
-        <Dialog
-          title={
-            modal === 'restart'
-              ? t('重新开始？', 'Start over?')
-              : retry
-                ? t('继续未完成的写入？', 'Resume unfinished writes?')
-                : t('确认同步到 Bangumi？', 'Sync to Bangumi?')
-          }
-          close={() => setModal(undefined)}
-        >
-          {modal === 'restart' ? (
+        )}
+        {modal && (
+          <Dialog
+            title={
+              modal === 'switch' ? t('更换账号？', 'Switch account?') : t('断开连接？', 'Disconnect?')
+            }
+            close={() => open(undefined)}
+          >
             <p>
               {t(
-                '将清除本次导入和内存中的令牌。已写入的收藏不受影响。',
-                'Clear this import and token from memory. Completed writes will remain.',
+                '将清除令牌、核对决定与报告，已写入的改动会保留。',
+                'Clear token, decisions and reports. Completed writes remain.',
               )}
             </p>
-          ) : (
-            <>
-              <p>
-                @{session?.me.username} · <strong>{pending.length}</strong> {t('条记录', 'entries')} ·{' '}
-                {pending.filter((r) => r.category === 'New').length} {label('New')} ·{' '}
-                {pending.filter((r) => r.category === 'Update').length} {label('Update')}
-              </p>
-              <p className="muted mt-4">
-                {t(
-                  '仅写入已选改动。新收藏按 Bangumi 默认可见性创建，可能公开并出现在时间线上。已完成的写入无法在这里撤销。',
-                  'Only selected changes will be sent. New entries use Bangumi’s default visibility and may appear publicly on the timeline. Completed writes cannot be undone here.',
-                )}
-              </p>
-              {omitted > 0 && (
-                <p className="warning mt-2">
-                  {t(
-                    `${omitted} 条仅同步其他字段，观看进度保持原样。`,
-                    `Progress stays unchanged on ${omitted} entries. Only other fields will sync.`,
-                  )}
-                </p>
-              )}
-              {retry && (
-                <p className="muted mt-4">
-                  {t(
-                    '以下为原计划上限，已完成的改动会自动略过。',
-                    'Original plan totals below. Completed changes will be skipped.',
-                  )}
-                </p>
-              )}
-              <p className="row flex-wrap mt-4">
-                <ShieldCheck size={17} />
-                {Object.entries(totals)
-                  .filter(([, v]) => v)
-                  .map(([k, v]) => label(k) + ' × ' + v)
-                  .join(' · ')}
-              </p>
-              {limits}
-            </>
-          )}
-          <div className="actions">
-            <Button variant="outline" onClick={() => setModal(undefined)}>
-              {t('取消', 'Cancel')}
+            <Button className="mt-4" onClick={() => reset(modal === 'switch')}>
+              {t('确认', 'Confirm')}
             </Button>
-            <Button onClick={modal === 'restart' ? reset : start}>
-              {modal === 'restart' ? t('断开连接', 'Disconnect') : t('确认写入', 'Confirm write')}
-            </Button>
-          </div>
-        </Dialog>
-      )}
-    </main>
+          </Dialog>
+        )}
+      </main>
+    </>
   )
 }

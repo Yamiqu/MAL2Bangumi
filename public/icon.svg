@@ -1,6 +1,4 @@
-<svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
- <rect x="2" y="3" width="25" height="24" rx="7" fill="#335FD8"/>
- <path d="M8 18v-8l5 5 5-5v8" stroke="white" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
- <rect x="13" y="14" width="26" height="23" rx="7" fill="#F2709D" stroke="white" stroke-width="2"/>
- <path d="M21 23v2.4m10-2.4v2.4m-7 2.2q2 2.8 4 0" stroke="white" stroke-width="2" stroke-linecap="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+<defs><linearGradient id="line" x2=".9" y2=".9"><stop stop-color="#86fcff"/><stop offset=".6" stop-color="#57bdff"/><stop offset="1" stop-color="#ff82b4"/></linearGradient></defs>
+<path fill="url(#line)" d="M12 6Q24 1 36 6q4 2 4 8v18q0 5-6 6l5 6h-6l-4-6H19l-4 6H9l5-6q-6-1-6-6V14q0-6 4-8Z"/>
+<g fill="#0c1630"><rect x="12" y="12" width="24" height="13" rx="4"/><circle cx="15" cy="31" r="2.5"/><circle cx="33" cy="31" r="2.5"/><path d="M20 7h8v2h-8z"/></g><path fill="#ff9fc8" d="M38 0Q39 9 47 10Q39 11 38 20Q37 11 29 10Q37 9 38 0"/></svg>

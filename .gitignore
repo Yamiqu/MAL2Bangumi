@@ -7,3 +7,5 @@ coverage
 *.xml
 *.xml.gz
 public/data/*.tmp
+test-results/
+playwright-report/

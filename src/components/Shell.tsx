@@ -5,12 +5,10 @@ import {
   ChevronDown,
   ExternalLink,
   FileDown,
-  Languages,
+  Settings2,
   Moon,
   ShieldCheck,
   Sun,
-  Zap,
-  ZapOff,
 } from 'lucide-react'
 import { Button } from './ui/button'
 import { Dialog } from './ui/dialog'
@@ -26,11 +24,11 @@ export function Link({ href, children }: { href: string; children: ReactNode }) 
     </a>
   )
 }
-export function Help({ full = false }: { full?: boolean }) {
+function Help() {
   const { t } = useText()
   return (
     <div className="help">
-      <details open={full}>
+      <details open>
         <summary>
           <FileDown />
           {t('如何从 MyAnimeList 导出列表？', 'How do I export my list from MyAnimeList?')}
@@ -45,22 +43,21 @@ export function Help({ full = false }: { full?: boolean }) {
           )}
         </p>
       </details>
-      {full && (
-        <details open>
-          <summary>
-            <BookOpen />
-            {t('如何连接 Bangumi？', 'How do I connect to Bangumi?')}
-            <ChevronDown />
-          </summary>
-          <p>
-            {t('登录后访问', 'Sign in and visit')} <Link href={tokenUrl}>Bangumi Access Token</Link>
-            {t(
-              '，生成有收藏写入权限的短期令牌，复制到连接页。同步后可撤销。',
-              '. Create a short-lived token with collection write access and paste it on the Connect screen. Revoke it when finished.',
-            )}
-          </p>
-        </details>
-      )}
+
+      <details open>
+        <summary>
+          <BookOpen />
+          {t('如何连接 Bangumi？', 'How do I connect to Bangumi?')}
+          <ChevronDown />
+        </summary>
+        <p>
+          {t('登录后访问', 'Sign in and visit')} <Link href={tokenUrl}>Bangumi Access Token</Link>
+          {t(
+            '，生成有收藏写入权限的短期令牌，复制到连接页。同步后可撤销。',
+            '. Create a short-lived token with collection write access and paste it on the Connect screen. Revoke it when finished.',
+          )}
+        </p>
+      </details>
       <details>
         <summary>
           <ShieldCheck />
@@ -77,108 +74,139 @@ export function Help({ full = false }: { full?: boolean }) {
     </div>
   )
 }
+
 export function Header({
   dark,
   toggleTheme,
   toggleLang,
+  username,
+  limit,
+  setLimit,
+  locked,
 }: {
   dark: boolean
   toggleTheme: () => void
   toggleLang: () => void
+  username?: string
+  limit: number
+  setLimit: (n: number) => void
+  locked: boolean
 }) {
-  const { t } = useText()
-  const [help, setHelp] = useState(false)
+  const { t, lang } = useText()
+  const [modal, open] = useState<'help' | 'settings'>()
   const [motion, setMotion] = useState(() => read('motion') !== 'off')
   useEffect(() => {
     document.documentElement.classList.toggle('motion-off', !motion)
   }, [motion])
-  const motionLabel = motion ? t('关闭动效', 'Turn off animations') : t('开启动效', 'Turn on animations')
-  const theme = dark ? t('切换到浅色', 'Light mode') : t('切换到深色', 'Dark mode')
+  const guide = t('使用帮助', 'Guide'),
+    settings = t('设置', 'Settings')
   return (
     <header>
-      <div className="nav row">
+      <nav className="row wrap">
         <div className="brand row">
-          <img alt="" src={import.meta.env.BASE_URL + 'icon.svg'} width="36" />
-          MAL2Bangumi
+          <img alt="" src="./icon.svg" width="38" />
+          <span>
+            MAL<span>2</span>Bangumi
+          </span>
         </div>
+        {username && <span className="account">@{username}</span>}
         <div className="row ml-auto gap-1">
-          <Button
-            variant="ghost"
-            onClick={() => setHelp(true)}
-            aria-label={t('使用指南', 'Guide')}
-            className="px-2.5"
-          >
+          <Button variant="ghost" aria-label={guide} onClick={() => open('help')}>
             <BookOpen />
-            <span className="hidden sm:inline">{t('使用指南', 'Guide')}</span>
+            <span className="hidden sm:inline">{guide}</span>
           </Button>
-          <span className="divider" />
-          <Button
-            variant="ghost"
-            onClick={toggleLang}
-            className="px-2"
-            aria-label={t('Switch to English', '切换到简体中文')}
-          >
-            <Languages />
-            {t('EN', '中文')}
+          <Button variant="ghost" aria-label={settings} onClick={() => open('settings')}>
+            <Settings2 />
+            <span className="hidden sm:inline">{settings}</span>
           </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="motion-switch"
-            onClick={() => {
-              remember('motion', motion ? 'off' : undefined)
-              setMotion(!motion)
-            }}
-            title={motionLabel}
-            aria-label={motionLabel}
-          >
-            {motion ? <Zap className="blue" fill="currentColor" /> : <ZapOff />}
-          </Button>
-          <Button variant="ghost" size="icon" onClick={toggleTheme} title={theme} aria-label={theme}>
-            {dark ? <Sun /> : <Moon />}
-          </Button>
-          <Button asChild variant="ghost" size="icon">
+          <Button asChild variant="ghost">
             <a href={repo} target="_blank" rel="noreferrer" aria-label="GitHub">
               <svg viewBox="0 0 24 24" fill="currentColor">
                 <path d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.8-.25.8-.56v-2.16c-3.25.7-3.94-1.36-3.94-1.36-.53-1.35-1.3-1.7-1.3-1.7-1.06-.73.08-.71.08-.71 1.17.08 1.79 1.2 1.79 1.2 1.04 1.78 2.73 1.27 3.4.97.1-.75.41-1.26.74-1.55-2.6-.3-5.33-1.3-5.33-5.79 0-1.28.46-2.33 1.2-3.15-.12-.3-.51-1.49.12-3.1 0 0 .98-.32 3.2 1.2a11.15 11.15 0 0 1 5.84 0c2.22-1.52 3.2-1.2 3.2-1.2.64 1.61.24 2.8.12 3.1.75.82 1.2 1.87 1.2 3.15 0 4.5-2.74 5.5-5.35 5.78.42.36.8 1.08.8 2.18v3.14c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z" />
               </svg>
+              <span className="hidden sm:inline">GitHub</span>
             </a>
           </Button>
         </div>
-        {help && (
-          <Dialog title={t('使用指南', 'Guide')} close={() => setHelp(false)}>
-            <Help full />
-            <p className="mt-4">
-              <Link href={repo + '#readme'}>{t('查看完整说明', 'Full documentation')}</Link>
+
+        {modal === 'help' && (
+          <Dialog title={guide} close={() => open(undefined)}>
+            <Help />
+            <p className="my-4">
+              {t(
+                '先在待核对里改配、选择字段和分集，再到准备写入勾选作品。预览时可下载快照。写入后可以继续处理剩余作品，刷新会清除会话。',
+                'Resolve matches, fields and episodes in Review. Select titles under Ready and download a snapshot in Preview. Continue with remaining titles after each batch. Reloading clears the session.',
+              )}
             </p>
+            <Link href={repo + '#readme'}>{t('完整指南', 'Full guide')}</Link>
           </Dialog>
         )}
-      </div>
+        {modal === 'settings' && (
+          <Dialog title={settings} close={() => open(undefined)}>
+            <div className="stack">
+              <label>
+                {t('外观', 'Theme')}
+                <Button variant="outline" onClick={toggleTheme}>
+                  {dark ? <Moon /> : <Sun />}
+                  {dark ? t('星夜站台', 'Midnight') : t('清晨站台', 'Dawn')}
+                </Button>
+              </label>
+              <label>
+                {t('语言', 'Language')}
+                <select value={lang} onChange={toggleLang}>
+                  <option value="zh">简体中文</option>
+                  <option value="en">English</option>
+                </select>
+              </label>
+              <label>
+                {t('开启动效（遵循系统减少动效偏好）', 'Animations (respects reduced motion)')}
+                <input
+                  type="checkbox"
+                  checked={motion}
+                  onChange={() => {
+                    remember('motion', motion ? 'off' : undefined)
+                    setMotion(!motion)
+                  }}
+                />
+              </label>
+              <details>
+                <summary>{t('高级设置', 'Advanced')}</summary>
+                <label>
+                  {t('并发请求数', 'Concurrent requests')}
+                  <select
+                    disabled={locked}
+                    value={limit}
+                    onChange={(e) => setLimit(Number(e.target.value))}
+                  >
+                    {[1, 2, 3, 4].map((n) => (
+                      <option key={n}>{n}</option>
+                    ))}
+                  </select>
+                </label>
+              </details>
+            </div>
+          </Dialog>
+        )}
+      </nav>
     </header>
   )
 }
 export function Steps({ step }: { step: number }) {
   const { t } = useText()
-  const labels = [
-    t('导入', 'Import'),
-    t('连接', 'Connect'),
-    t('匹配', 'Match'),
-    t('核对', 'Review'),
-    t('同步', 'Sync'),
-    t('结果', 'Result'),
-  ]
   return (
     <ol className="steps">
-      {labels.map((name, i) => (
-        <li
-          className={i === step ? 'active' : i < step ? 'done' : ''}
-          aria-current={i === step ? 'step' : undefined}
-          key={name}
-        >
-          <span>{i < step ? <Check size={15} /> : i + 1}</span>
-          {name}
-        </li>
-      ))}
+      {[t('准备', 'Prepare'), t('核对', 'Review'), t('确认写入', 'Confirm'), t('结果', 'Results')].map(
+        (name, i) => (
+          <li
+            key={name}
+            className={i === step ? 'active' : i < step ? 'done' : ''}
+            aria-current={i === step ? 'step' : undefined}
+          >
+            <span>{i < step ? <Check size={16} /> : '0' + (i + 1)}</span>
+            <b>{name}</b>
+          </li>
+        ),
+      )}
     </ol>
   )
 }

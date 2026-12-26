@@ -1,22 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, RefreshCw } from 'lucide-react'
-import { message, type Bangumi } from '../api/bangumi'
+import { RefreshCw } from 'lucide-react'
+import { message, type Service } from '../api/bangumi'
 import { regularEpisodes } from '../core/diff'
 import { useText } from '../locales'
 import type { EpisodeState, Match, Plan } from '../types'
 import { Button } from './ui/button'
-import { Dialog } from './ui/dialog'
 
 interface Props {
   plan: Plan
-  api: Bangumi
+  api: Service
   refresh: (match: Match, episodes: EpisodeState[]) => void
-  close: () => void
-  save: (ids: number[], advance: boolean) => void
-  hasNext: boolean
+  save: (ids: number[]) => void
+  dirty: (value: boolean) => void
 }
 
-export function EpisodeDialog({ plan, api, refresh, close, save, hasNext }: Props) {
+export function Episodes({ plan, api, refresh, save, dirty }: Props) {
   const { t, label } = useText()
   const { match, issues } = plan
   const { anime, subject, episodeError } = match
@@ -27,6 +25,10 @@ export function EpisodeDialog({ plan, api, refresh, close, save, hasNext }: Prop
   const [showNames, setShowNames] = useState(false)
   const request = useRef<AbortController | null>(null)
   useEffect(() => () => request.current?.abort(), [])
+  useEffect(() => {
+    dirty(draft !== undefined)
+    return () => dirty(false)
+  }, [draft, dirty])
   if (!subject) return null
   const selected = draft ?? plan.episodeIds
   const chosen = new Set(selected)
@@ -57,10 +59,10 @@ export function EpisodeDialog({ plan, api, refresh, close, save, hasNext }: Prop
     )
   }
   return (
-    <Dialog title={t('选择正片章节', 'Choose episodes')} close={close}>
-      <h3>{subject.name_cn || subject.name}</h3>
+    <div className="stack">
       <p className="muted text-[13px]">
-        MAL · {anime.title} · {anime.watched}/{anime.total || '?'} {t('集', 'eps')}
+        MAL · {anime.watched}/{anime.total || '?'} · Bangumi · {watched}/{normal.length || '?'}{' '}
+        {t('集', 'eps')}
       </p>
       {issues
         .filter((i) =>
@@ -85,7 +87,7 @@ export function EpisodeDialog({ plan, api, refresh, close, save, hasNext }: Prop
       {canPick && (
         <>
           <div className="row flex-wrap mt-4">
-            {anime.watched < normal.length && (
+            {anime.watched <= normal.length && (
               <Button size="sm" variant="outline" onClick={() => selectFirst(anime.watched)}>
                 {t(`前 ${anime.watched} 集`, `First ${anime.watched}`)}
               </Button>
@@ -94,7 +96,7 @@ export function EpisodeDialog({ plan, api, refresh, close, save, hasNext }: Prop
               {t('全选未看', 'All unwatched')}
             </Button>
             <Button size="sm" variant="ghost" onClick={() => setDraft([])}>
-              {t('清空', 'Clear')}
+              {t('清空新增', 'Clear additions')}
             </Button>
             <label className="ml-auto text-[13px]">
               <input
@@ -105,8 +107,11 @@ export function EpisodeDialog({ plan, api, refresh, close, save, hasNext }: Prop
               {t('显示集名', 'Titles')}
             </label>
           </div>
-          <p className="muted mt-2 text-xs">
-            {t('快捷选择会略过已看和已抛弃的章节。', 'Shortcuts skip watched and dropped episodes.')}
+          <p className="muted mt-2 text-[13px]">
+            {t(
+              '✓ 已看锁定，+ 本次补标。快捷选择会略过已抛弃的章节。',
+              '✓ Watched and locked. + To add. Shortcuts skip dropped episodes.',
+            )}
           </p>
           <div className={'episode-grid' + (showNames ? ' with-names' : '')}>
             {normal.map(({ episode: e, type }) => {
@@ -129,6 +134,7 @@ export function EpisodeDialog({ plan, api, refresh, close, save, hasNext }: Prop
                     description
                   ) : (
                     <>
+                      {type !== 2 && checked && '+'}
                       {e.sort}
                       {type === 2 && ' ✓'}
                       {type === 3 && <small>{state}</small>}
@@ -147,25 +153,29 @@ export function EpisodeDialog({ plan, api, refresh, close, save, hasNext }: Prop
         </>
       )}
       <div className="actions">
-        <Button disabled={busy} variant="ghost" onClick={() => save([], false)}>
-          {t('跳过进度', 'Omit progress')}
+        <Button
+          disabled={busy}
+          variant="ghost"
+          onClick={() => {
+            setDraft(undefined)
+            save([])
+          }}
+        >
+          {t('本次不同步进度', 'Omit progress')}
         </Button>
         {canPick && (
           <Button
             disabled={!selected.length}
-            variant={hasNext ? 'outline' : 'default'}
-            onClick={() => save(selected, false)}
+            variant="outline"
+            onClick={() => {
+              setDraft(undefined)
+              save(selected)
+            }}
           >
             {t('应用选集', 'Apply')}
           </Button>
         )}
-        {hasNext && (
-          <Button disabled={busy} onClick={() => save(selected, true)}>
-            {selected.length ? t('应用并下一条', 'Apply & next') : t('跳过进度并下一条', 'Omit & next')}
-            <ArrowRight />
-          </Button>
-        )}
       </div>
-    </Dialog>
+    </div>
   )
 }

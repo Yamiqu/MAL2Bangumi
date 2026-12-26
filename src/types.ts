@@ -72,6 +72,8 @@ export interface Match {
   episodeError?: string
   error?: string
   inconsistent?: boolean
+  year?: number
+  paired?: number[]
 }
 export interface Options {
   strategy: 'skip' | 'merge' | 'overwrite'
@@ -82,9 +84,12 @@ export interface Options {
   comments: boolean
 }
 export type Category = 'New' | 'Update' | 'Unchanged' | 'Conflict' | 'Unmatched' | 'Skipped'
+export type Field = keyof Patch
+export type Choices = Record<number, Decision>
 export interface Decision {
-  accept?: boolean
-  keep?: boolean
+  verified?: boolean
+  fields?: Partial<Record<Field, 'mal' | 'bgm'>>
+  stale?: boolean
   skip?: boolean
   episodes?: number[]
 }
@@ -95,6 +100,8 @@ export interface Plan {
   patch: Patch
   episodeIds: number[]
   issues: Issue[]
+  proposed: Patch
+  reason?: string
   conflicts: string[]
   ready: boolean
 }

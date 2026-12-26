@@ -1,4 +1,4 @@
-import { ApiError, message, type Bangumi } from '../api/bangumi'
+import { ApiError, message, type Service } from '../api/bangumi'
 import type { Collection, Patch, Plan } from '../types'
 import { sameTags } from './diff'
 
@@ -45,7 +45,36 @@ function remaining(patch: Patch, old: Collection | undefined, now: Collection | 
   return pending
 }
 
-async function execute(api: Bangumi, user: string, plan: Plan, signal: AbortSignal, previous?: Result) {
+// Also used before confirming retries so their preview only counts missing changes.
+export async function reconcile(
+  api: Service,
+  user: string,
+  plan: Plan,
+  signal: AbortSignal,
+): Promise<Plan> {
+  const subject = plan.match.subject!.id
+  const now = await api.collection(user, subject, signal)
+  const patch = remaining(plan.patch, plan.before, now)
+  let ids = plan.episodeIds
+  if (ids.length) {
+    const current = await api.episodes(subject, signal)
+    const lookup = new Map(current.map((e) => [e.episode.id, e]))
+    const old = new Map(plan.match.episodes?.map((e) => [e.episode.id, e]))
+    if ((now?.ep_status ?? 0) > current.filter((e) => e.type !== 0).length) throw Error('stale')
+    ids = ids.filter((id) => {
+      const e = lookup.get(id)
+      if (!e || e.episode.type !== 0 || e.episode.sort !== old.get(id)?.episode.sort)
+        throw Error('stale')
+      if (e.type === 2) return false
+      if (e.type !== old.get(id)?.type) throw Error('stale')
+      return true
+    })
+  }
+
+  return { ...plan, before: now, category: now ? 'Update' : 'New', patch, episodeIds: ids }
+}
+
+async function execute(api: Service, user: string, plan: Plan, signal: AbortSignal, previous?: Result) {
   const result = skipped(plan)
   const subject = plan.match.subject?.id
   if (!plan.ready || !subject) return result
@@ -54,27 +83,11 @@ async function execute(api: Bangumi, user: string, plan: Plan, signal: AbortSign
     result.episodes = [...previous.episodes]
   }
   try {
-    const now = await api.collection(user, subject, signal)
-    const patch = remaining(plan.patch, plan.before, now)
-    let ids = plan.episodeIds
-    if (ids.length) {
-      const current = await api.episodes(subject, signal)
-      const lookup = new Map(current.map((e) => [e.episode.id, e]))
-      const old = new Map(plan.match.episodes?.map((e) => [e.episode.id, e]))
-      if ((now?.ep_status ?? 0) > current.filter((e) => e.type !== 0).length) throw Error('stale')
-      ids = ids.filter((id) => {
-        const e = lookup.get(id)
-        if (!e || e.episode.type !== 0 || e.episode.sort !== old.get(id)?.episode.sort)
-          throw Error('stale')
-        if (e.type === 2) return false
-        if (e.type !== old.get(id)?.type) throw Error('stale')
-        return true
-      })
-    }
+    const { before: now, patch, episodeIds: ids } = await reconcile(api, user, plan, signal)
     if (Object.keys(patch).length) {
       signal.throwIfAborted()
       await api.save(subject, patch, !now, signal)
-      result.fields = Object.keys(patch)
+      result.fields = [...new Set([...result.fields, ...Object.keys(patch)])]
     }
     for (let i = 0; i < ids.length; i += 100) {
       signal.throwIfAborted()
@@ -122,7 +135,7 @@ export async function batch<T, R>(
 }
 
 export async function sync(
-  api: Bangumi,
+  api: Service,
   user: string,
   plans: Plan[],
   selected: Set<number>,
@@ -130,6 +143,7 @@ export async function sync(
   signal: AbortSignal,
   onProgress: (n: number, title: string) => void,
   previous?: Result[],
+  onResult?: (r: Result) => void,
 ) {
   const old = new Map(previous?.map((r) => [r.malId, r]))
   const results = plans.map((p) => old.get(p.match.anime.id) ?? skipped(p))
@@ -158,9 +172,11 @@ export async function sync(
           status: results[i].status === 'partial' ? 'partial' : 'failed',
           error: new ApiError(halt).message,
         }
+        onResult?.(results[i])
         return
       }
       results[i] = await execute(api, user, p, signal, old.get(p.match.anime.id))
+      onResult?.(results[i])
       if (['401', '429'].includes(results[i].error ?? '')) halt = Number(results[i].error)
     },
     (n, { p }) => onProgress(n, p.match.anime.title),

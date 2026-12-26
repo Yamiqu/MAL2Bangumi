@@ -1,228 +1,258 @@
-import { useRef, useState } from 'react'
-import { ArrowRight, FileCode2, FolderOpen, LockKeyhole, RefreshCw } from 'lucide-react'
-import type { Imported } from '../core/parser'
+import { useEffect, useRef, useState } from 'react'
+import {
+  ArrowRight,
+  ArrowUpRight,
+  CheckCircle2,
+  CloudUpload,
+  Eye,
+  EyeOff,
+  FileDown,
+  GitCompareArrows,
+  Play,
+  ShieldCheck,
+  TrainFront,
+} from 'lucide-react'
 import { useText } from '../locales'
+import type { Imported } from '../core/parser'
 import { Button } from './ui/button'
+import { Link, tokenUrl } from './Shell'
 import { Transfer } from './Transfer'
-import { Help } from './Shell'
 
 export type List = Imported & { name: string }
-function FileArt() {
-  return (
-    <svg width="108" height="90" viewBox="0 0 108 90" fill="none" aria-hidden="true">
-      <path
-        d="M13 52h8m-4-4v8M86 15h8m-4-4v8"
-        stroke="#87a7ef"
-        strokeWidth="2.4"
-        strokeLinecap="round"
-      />
-      <circle cx="23" cy="24" r="2.4" fill="#f28bb4" />
-      <circle cx="96" cy="56" r="2.4" fill="#abc3fb" />
-      <g transform="rotate(12 58 45)">
-        <rect
-          x="35"
-          y="15"
-          width="45"
-          height="56"
-          rx="7"
-          fill="#ffdeeb"
-          stroke="#ee94b3"
-          strokeWidth="1.8"
-        />
-      </g>
-      <g transform="rotate(-8 50 43)">
-        <path
-          d="M34 10h22l15 15v40q0 7-7 7H34q-7 0-7-7V17q0-7 7-7Z"
-          fill="#fff"
-          stroke="#5480db"
-          strokeWidth="2.3"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M56 10v10q0 5 5 5h10"
-          stroke="#5480db"
-          strokeWidth="2.3"
-          fill="#dbe8ff"
-          strokeLinejoin="round"
-        />
-        <path
-          d="m42 34-6 6 6 6m14-12 6 6-6 6m-5-15-4 18"
-          stroke="#4675da"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          strokeWidth="2.6"
-        />
-        <path d="M36 56h23m-23 6h15" stroke="#b3caf3" strokeWidth="2.7" strokeLinecap="round" />
-      </g>
-      <circle cx="72" cy="65" r="16.5" fill="#376ad8" stroke="white" strokeWidth="2.5" />
-      <path
-        d="M72 73V57m-6 6 6-6 6 6"
-        stroke="white"
-        strokeWidth="2.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
-}
-export function Stats({ list }: { list: List }) {
-  const { label, t } = useText()
-  return (
-    <>
-      <div className="row mb-4">
-        <FileCode2 className="blue shrink-0" />
-        <strong className="truncate">{list.name}</strong>
-        <span className="ml-auto shrink-0">
-          {list.anime.length} {t('部动画', 'anime')}
-        </span>
-      </div>
-      <div className="stats">
-        {[1, 2, 3, 4, 5].map((k) => (
-          <div key={k}>
-            <strong>{list.anime.filter((a) => a.type === k).length}</strong>
-            {label(k)}
-          </div>
-        ))}
-      </div>
-      {!!list.rejected.length && (
-        <details className="warning">
-          <summary>
-            {t('已略过无效或重复记录', 'Invalid or duplicate rows skipped')} ({list.rejected.length})
-          </summary>
-          <div className="max-h-32 overflow-y-auto">
-            {list.rejected.map((r) => (
-              <p key={r.row}>
-                #{r.row} · {label(r.reason)}
-              </p>
-            ))}
-          </div>
-        </details>
-      )}
-      {!!list.anime.some((a) => a.issues.length > 0) && (
-        <p className="warning">
-          {list.anime.filter((a) => a.issues.length > 0).length}{' '}
-          {t(
-            '条记录含未知集数、无效字段或重看信息，核对时可查看。',
-            'entries with unknown totals, invalid fields or rewatches. See Review for details.',
-          )}
-        </p>
-      )}
-    </>
-  )
-}
+const exportUrl = 'https://myanimelist.net/panel.php?go=export'
 export function Import({
   list,
   busy,
   upload,
-  next,
+  connect,
+  trial,
+  revoke,
 }: {
   list?: List
   busy: boolean
-  upload: (f: File) => void
-  next: () => void
+  upload: (file: File) => void
+  connect: (token: string) => void
+  trial: () => void
+  revoke: boolean
 }) {
-  const { t } = useText()
+  const { t, label } = useText()
   const file = useRef<HTMLInputElement>(null)
-  const [drag, setDrag] = useState(false)
+  const token = useRef<HTMLInputElement>(null)
+  const [show, reveal] = useState(false)
+  const [drag, highlight] = useState(false)
+  useEffect(() => {
+    if (list) {
+      reveal(false)
+      if (token.current) token.current.value = ''
+      token.current?.focus()
+    }
+  }, [list])
+  function pick(item?: File) {
+    if (item && !busy) upload(item)
+  }
+  const hint = t(
+    'Anime List → Export → 下载文件，无需解压',
+    'Anime List → Export → Download. No need to unzip.',
+  )
   return (
     <>
-      <section className="card">
-        <div className="row justify-between">
-          <div>
-            <h1>{t('导入动画列表', 'Import anime list')}</h1>
-            <p className="muted">
-              {t(
-                '将 MyAnimeList 的动画收藏迁移到 Bangumi。',
-                'Transfer your MyAnimeList anime collection to Bangumi.',
-              )}
-            </p>
-          </div>
-          <div className="badges row" aria-hidden="true">
-            <b>MAL</b>
-            <ArrowRight size={17} />
-            <span>
-              <svg
-                width="30"
-                height="28"
-                viewBox="0 0 32 30"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.3"
-                strokeLinecap="round"
-              >
-                <path d="m10 3 5 5m7-5-5 5" />
-                <rect x="3" y="8" width="26" height="18" rx="5" />
-                <path d="M10 15v3m12-3v3m-8 1q2 3 4 0M10 27v1m12-1v1" />
-              </svg>
-            </span>
-          </div>
-        </div>
-        <input
-          hidden
-          ref={file}
-          type="file"
-          accept=".xml,.gz,application/gzip,text/xml,application/xml"
-          onChange={(e) => {
-            const f = e.target.files?.[0]
-            if (f) upload(f)
-            e.target.value = ''
-          }}
-        />
-        {busy ? (
-          <Transfer phase="import" />
-        ) : list ? (
-          <div className="mt-7">
-            <Stats list={list} />
-            <div className="actions">
-              <Button variant="outline" onClick={() => file.current?.click()}>
-                <RefreshCw />
-                {t('更换文件', 'Change file')}
-              </Button>
-              <Button onClick={next}>
-                {t('连接 Bangumi', 'Connect Bangumi')}
-                <ArrowRight />
-              </Button>
-            </div>
-          </div>
-        ) : (
-          <div
-            className={'drop ' + (drag ? 'drag' : '')}
+      <input
+        ref={file}
+        hidden
+        type="file"
+        accept=".xml,.gz,.xml.gz"
+        disabled={busy}
+        onChange={(e) => {
+          pick(e.target.files?.[0])
+          e.target.value = ''
+        }}
+      />
+      {revoke && (
+        <p role="status" className="notice">
+          {t(
+            '已断开。请在 Bangumi 撤销短期令牌。',
+            'Disconnected. Revoke your short-lived token on Bangumi.',
+          )}{' '}
+          <Link href={tokenUrl}>Bangumi</Link>
+        </p>
+      )}
+      {!list ? (
+        <>
+          <section
+            className={'hero' + (drag ? ' dragging' : '')}
             onDragOver={(e) => {
               e.preventDefault()
-              setDrag(true)
+              highlight(true)
             }}
-            onDragLeave={() => setDrag(false)}
+            onDragLeave={(e) => {
+              if (!(e.relatedTarget instanceof Node) || !e.currentTarget.contains(e.relatedTarget))
+                highlight(false)
+            }}
             onDrop={(e) => {
               e.preventDefault()
-              setDrag(false)
-              const f = e.dataTransfer.files[0]
-              if (f && !busy) upload(f)
+              highlight(false)
+              pick(e.dataTransfer.files[0])
             }}
           >
-            <div className="file-orbit">
-              <FileArt />
+            <div className="hero-copy">
+              <div className="route row">
+                <TrainFront size={19} /> {t('星夜迁移站', 'Midnight Transit')} <i /> MAL → BGM
+              </div>
+              <h1>
+                {t('把你的追番记录，', 'Take your anime list')}
+                <br />
+                {t('带到 ', 'to ')}
+                <em>Bangumi</em>
+                {t('。', '.')}
+              </h1>
+              <p>
+                {t('从 MyAnimeList 迁移动画收藏。', 'Move your collection from MyAnimeList.')}
+                <br />
+                {t(
+                  '自动匹配作品，由你决定最终写入内容。',
+                  'We match the titles. You choose what to write.',
+                )}
+              </p>
+              {busy ? (
+                <Transfer phase="import" />
+              ) : (
+                <>
+                  <div className="row hero-buttons">
+                    <Button size="lg" onClick={() => file.current?.click()}>
+                      <CloudUpload />
+                      {drag ? t('松开导入', 'Drop here') : t('选择 MAL 文件', 'Choose MAL file')}
+                    </Button>
+                    <Button asChild variant="outline" size="lg">
+                      <a href={exportUrl} target="_blank" rel="noreferrer">
+                        {t('去 MAL 导出', 'Export from MAL')}
+                        <ArrowUpRight />
+                      </a>
+                    </Button>
+                  </div>
+                  <small className="file-note">
+                    <span className="hidden sm:inline">{t('支持拖放 ', 'Drop ')}</span>.xml / .xml.gz ·
+                    20 MiB · {t('仅在本机解析', 'Parsed locally')}
+                  </small>
+                  <button className="sample row" onClick={trial}>
+                    <Play size={15} fill="currentColor" />
+                    {t('没有文件？试用示例', 'No file? Try a demo')}
+                    <ArrowRight size={16} />
+                  </button>
+                </>
+              )}
             </div>
+          </section>
+          <div className="journey">
+            {(
+              [
+                [FileDown, t('导出列表', 'Export list'), hint],
+                [
+                  GitCompareArrows,
+                  t('自动匹配', 'Match titles'),
+                  t(
+                    '连接 Bangumi，自动比对收藏与分集',
+                    'Connect Bangumi to compare titles and episodes.',
+                  ),
+                ],
+                [
+                  ShieldCheck,
+                  t('核对并写入', 'Review & write'),
+                  t('逐项核对差异，确认后才会写入', 'Check changes before confirming a write.'),
+                ],
+              ] as const
+            ).map(([Icon, title, detail], i) => (
+              <div key={i}>
+                <span className="milestone">
+                  <Icon />
+                </span>
+                <div>
+                  <h3>{String(title)}</h3>
+                  <small>{String(detail)}</small>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : (
+        <section className="panel stack">
+          <div className="row spread">
             <h2>
-              {drag
-                ? t('松开以导入', 'Drop to import')
-                : t('拖放 MAL 导出文件到这里', 'Drop your MAL export here')}
+              <CheckCircle2 className="inline green" /> {t('当前文件', 'Current file')} · {list.name}
             </h2>
-            <p className="muted">
-              {t('支持', 'Supports')} <code>.xml</code> {t('或', 'or')} <code>.xml.gz</code>{' '}
-              <span>·</span> {t('最大 20 MB（解压后）', '20 MB max uncompressed')}
-            </p>
-            <Button size="lg" onClick={() => file.current?.click()}>
-              <FolderOpen />
-              {t('选择文件', 'Choose file')}
+            <Button variant="outline" disabled={busy} onClick={() => file.current?.click()}>
+              {t('更换文件', 'Replace file')}
             </Button>
           </div>
-        )}
-        <div className="private row">
-          <LockKeyhole size={15} />
-          {t('文件仅在本地解析，不会上传到服务器', 'Your file is parsed locally and never uploaded')}
-        </div>
-      </section>
-      <Help />
+          {busy && <Transfer phase="import" />}
+          <div className="figures">
+            {[0, 2, 3, 1, 4, 5].map((n) => (
+              <div key={n}>
+                <strong>{n ? list.anime.filter((a) => a.type === n).length : list.anime.length}</strong>
+                {n ? label(n) : t('动画', 'Anime')}
+              </div>
+            ))}
+          </div>
+          {!!list.rejected.length && (
+            <details>
+              <summary className="warning">
+                {t('已略过', 'Skipped')} {list.rejected.length} · {t('查看原因', 'View reasons')}
+              </summary>
+              {list.rejected.map((r) => (
+                <p key={r.row}>
+                  #{r.row} · {label(r.reason)}
+                </p>
+              ))}
+            </details>
+          )}
+          <form
+            key={list.name}
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (token.current?.value.trim()) {
+                connect(token.current.value)
+                token.current.value = ''
+              }
+            }}
+          >
+            <h1>{t('连接 Bangumi', 'Connect Bangumi')}</h1>
+            <p>
+              <Link href={tokenUrl}>{t('获取短期访问令牌', 'Get a short-lived token')}</Link> ·{' '}
+              {t(
+                '选择收藏写入权限，复制令牌并粘贴到下方。',
+                'Allow collection writes, then paste your token below.',
+              )}
+            </p>
+            <div className="row">
+              <input
+                className="grow"
+                aria-label="Bangumi Access Token"
+                placeholder="Bangumi Access Token"
+                required
+                pattern={'.*\\S.*'}
+                autoComplete="off"
+                spellCheck={false}
+                ref={token}
+                type={show ? 'text' : 'password'}
+              />
+              <Button type="button" variant="outline" onClick={() => reveal(!show)}>
+                {show ? <EyeOff /> : <Eye />}
+                {show ? t('隐藏', 'Hide') : t('显示', 'Show')}
+              </Button>
+            </div>
+            <p className="muted">
+              {t(
+                '令牌仅保存在本页内存中。将读取包括私密条目在内的动画收藏，确认写入前不会修改收藏。',
+                'The token stays in page memory. We read private entries too. Changes require your confirmation.',
+              )}
+            </p>
+            <Button className="self-end" disabled={busy}>
+              {t('读取收藏并匹配', 'Load & match collection')}
+              <ArrowRight />
+            </Button>
+          </form>
+        </section>
+      )}
     </>
   )
 }

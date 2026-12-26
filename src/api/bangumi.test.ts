@@ -85,3 +85,19 @@ it('allows a zero-result title search to fall through to another language', asyn
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ data: null, total: 0 })))
   expect(await client().search('No results', signal)).toEqual([])
 })
+
+it('does not automatically replay a timed out write', async () => {
+  const timeout = new AbortController()
+  const timer = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal)
+  const send = vi.fn(async () => {
+    timeout.abort()
+    throw timeout.signal.reason
+  })
+  vi.stubGlobal('fetch', send)
+  try {
+    await expect(client().save(1, { rate: 7 }, false, signal)).rejects.toThrow('timeout')
+    expect(send).toHaveBeenCalledOnce()
+  } finally {
+    timer.mockRestore()
+  }
+})
